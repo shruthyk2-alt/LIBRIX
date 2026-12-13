@@ -4,6 +4,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.config import settings
 from app.database import SessionLocal
+from app.services.extended_service import expire_waiting_list_offers
 from app.services.library_service import process_overdue_and_reminders, release_expired_reservations
 
 logger = logging.getLogger("librix.scheduler")
@@ -14,11 +15,13 @@ def run_periodic_maintenance() -> None:
     db = SessionLocal()
     try:
         expired = release_expired_reservations(db)
+        expired_wl = expire_waiting_list_offers(db)
         overdue_stats = process_overdue_and_reminders(db)
-        if expired or overdue_stats["marked_overdue"] or overdue_stats["reminders_sent"]:
+        if expired or expired_wl or overdue_stats["marked_overdue"] or overdue_stats["reminders_sent"]:
             logger.info(
-                "Maintenance tick: expired_reservations=%s marked_overdue=%s reminders_sent=%s",
+                "Maintenance tick: expired_reservations=%s expired_waitlist_offers=%s marked_overdue=%s reminders_sent=%s",
                 expired,
+                expired_wl,
                 overdue_stats["marked_overdue"],
                 overdue_stats["reminders_sent"],
             )

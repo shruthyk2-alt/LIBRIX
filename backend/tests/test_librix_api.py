@@ -338,3 +338,162 @@ def test_9_and_10_background_automation_and_analytics_charts(seeded_client):
     lib_reports = client.get("/api/dashboard/librarian/reports", headers=auth_header(lib_tok))
     assert lib_reports.status_code == 200
     assert lib_reports.json()["summary"]["total_books"] >= 20
+    assert "most_requested_books" in lib_reports.json()["charts"]
+
+
+def test_11_smart_waiting_list_fifo_offer_cascade_and_claim(seeded_client):
+    client, SessionLocal = seeded_client
+    st1_tok = login_as(client, "1KT25EC052").json()["access_token"]  # Aarav
+    st2_tok = login_as(client, "1KT25CS041").json()["access_token"]  # Ananya (holds Clean Architecture #20901)
+    st3_tok = login_as(client, "1KT25ME018").json()["access_token"]  # Rahul (already #1 on Clean Architecture waitlist)
+    lib_tok = login_as(client, "librarian").json()["access_token"]
+
+    # Locate Clean Architecture (0 available copies, Rahul is #1)
+    books = client.get("/api/books?q=Clean Architecture").json()
+    assert len(books) >= 1
+    ca_book = books[0]
+    assert ca_book["available_copies"] == 0
+    assert ca_book["waiting_list_count"] == 1
+
+    # Duplicate waitlist entry by Rahul blocked
+    assert client.post("/api/waitlist", json={"book_id": ca_book["id"]}, headers=auth_header(st3_tok)).status_code == 409
+
+    # Aarav joins waitlist -> position #2
+    r_join = client.post("/api/waitlist", json={"book_id": ca_book["id"]}, headers=auth_header(st1_tok))
+    assert r_join.status_code == 201, r_join.text
+    aarav_entry = r_join.json()
+    assert aarav_entry["queue_position"] == 2
+    assert aarav_entry["status"] == "WAITING"
+
+    # Ananya cannot renew Clean Architecture because students are waiting on waitlist!
+    ananya_borrows = client.get("/api/borrows/my", headers=auth_header(st2_tok)).json()
+    ca_borrow = next(b for b in ananya_borrows if b["book_id"] == ca_book["id"])
+    r_block_renew = client.post(
+        "/api/renewals",
+        json={"borrow_record_id": ca_borrow["id"], "requested_days": 7},
+        headers=auth_header(st2_tok),
+    )
+    assert r_block_renew.status_code == 409
+
+    # Librarian processes return of Clean Architecture -> automatically offers copy #20901 to Rahul (#1)
+    r_ret = client.post(
+        f"/api/borrows/{ca_borrow['id']}/return",
+        json={"condition": "GOOD", "condition_notes": "Returned clean"},
+        headers=auth_header(lib_tok),
+    )
+    assert r_ret.status_code == 200
+
+    rahul_wl = client.get("/api/waitlist/my", headers=auth_header(st3_tok)).json()
+    rahul_offer = next(e for e in rahul_wl if e["book_id"] == ca_book["id"])
+    assert rahul_offer["status"] == "OFFERED"
+    assert rahul_offer["offered_accession_number"] == "20901"
+
+    # Anti-sniping: Aarav cannot directly reserve copy #20901 while offered to Rahul
+    copy_id = rahul_offer["offered_copy_id"]
+    assert client.post(
+        "/api/reservations", json={"book_copy_id": copy_id}, headers=auth_header(st1_tok)
+    ).status_code == 409
+
+    # Expire Rahul's offer -> automatically cascades to Aarav (#2)!
+    from app.models import WaitingListEntry
+    from app.services.extended_service import expire_waiting_list_offers
+
+    db = SessionLocal()
+    wl_row = db.query(WaitingListEntry).filter(WaitingListEntry.id == rahul_offer["id"]).first()
+    wl_row.offer_expires_at = utcnow() - timedelta(minutes=5)
+    db.commit()
+    assert expire_waiting_list_offers(db) == 1
+    db.close()
+
+    # Aarav now has OFFERED status and claims it as a 24-hour reservation!
+    aarav_wl = client.get("/api/waitlist/my", headers=auth_header(st1_tok)).json()
+    aarav_offer = next(e for e in aarav_wl if e["id"] == aarav_entry["id"])
+    assert aarav_offer["status"] == "OFFERED"
+
+    claim = client.post(f"/api/waitlist/{aarav_entry['id']}/claim", headers=auth_header(st1_tok))
+    assert claim.status_code == 201, claim.text
+    assert claim.json()["accession_number"] == "20901"
+    assert claim.json()["status"] == "ACTIVE"
+
+
+def test_12_shelf_locator_condition_history_renewals_and_suggestions(seeded_client):
+    client, _ = seeded_client
+    st1_tok = login_as(client, "1KT25EC052").json()["access_token"]
+    lib_tok = login_as(client, "librarian").json()["access_token"]
+
+    # 1. Shelf Locator & Condition History
+    copies = client.get("/api/copies?q=10285", headers=auth_header(lib_tok)).json()
+    assert len(copies) == 1
+    c_id = copies[0]["id"]
+    upd = client.put(
+        f"/api/copies/{c_id}",
+        json={
+            "building": "Main Library",
+            "floor": "2",
+            "block": "A",
+            "rack": "04",
+            "shelf": "03",
+            "condition": "MINOR_DAMAGE",
+            "condition_notes": "Corner crease noted on cover",
+        },
+        headers=auth_header(lib_tok),
+    )
+    assert upd.status_code == 200, upd.text
+    u_data = upd.json()
+    assert u_data["floor"] == "2" and u_data["rack"] == "04" and u_data["shelf"] == "03"
+    assert "Rack 04" in u_data["shelf_location"]
+    assert u_data["condition"] == "MINOR_DAMAGE"
+
+    hist = client.get(f"/api/copies/{c_id}/condition-history", headers=auth_header(lib_tok))
+    assert hist.status_code == 200
+    assert any(h["new_condition"] == "MINOR_DAMAGE" for h in hist.json())
+
+    # Setting condition to MAINTENANCE locks available copy from reservation
+    maint = client.put(
+        f"/api/copies/{c_id}",
+        json={"condition": "MAINTENANCE", "condition_notes": "Binding glue repair"},
+        headers=auth_header(lib_tok),
+    )
+    assert maint.status_code == 200
+    assert maint.json()["status"] == "MAINTENANCE"
+    assert client.post("/api/reservations", json={"book_copy_id": c_id}, headers=auth_header(st1_tok)).status_code == 409
+
+    # 2. Book Renewal Approval (seeded pending renewal request for Aarav)
+    pending_rr = client.get("/api/renewals?status=PENDING", headers=auth_header(lib_tok)).json()
+    assert len(pending_rr) >= 1
+    rr_id = pending_rr[0]["id"]
+    prev_due = pending_rr[0]["previous_due_date"]
+
+    appr = client.post(
+        f"/api/renewals/{rr_id}/review",
+        json={"approve": True, "librarian_note": "Approved for seminar prep"},
+        headers=auth_header(lib_tok),
+    )
+    assert appr.status_code == 200, appr.text
+    assert appr.json()["status"] == "APPROVED"
+    assert appr.json()["new_due_date"] > prev_due
+
+    # 3. Book Suggestions Workflow
+    sug = client.post(
+        "/api/suggestions",
+        json={
+            "title": "Deep Learning with Python",
+            "author": "François Chollet",
+            "isbn": "978-1617296864",
+            "reason": "Recommended for elective machine learning project.",
+        },
+        headers=auth_header(st1_tok),
+    )
+    assert sug.status_code == 201, sug.text
+    sug_id = sug.json()["id"]
+
+    rev = client.post(
+        f"/api/suggestions/{sug_id}/review",
+        json={"status": "ADDED_TO_INVENTORY", "librarian_note": "2 copies catalogued in CS Wing."},
+        headers=auth_header(lib_tok),
+    )
+    assert rev.status_code == 200
+    assert rev.json()["status"] == "ADDED_TO_INVENTORY"
+
+    my_sugs = client.get("/api/suggestions/my", headers=auth_header(st1_tok)).json()
+    assert any(s["id"] == sug_id and s["status"] == "ADDED_TO_INVENTORY" for s in my_sugs)

@@ -2,10 +2,10 @@ from typing import Callable
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.models import User, UserRole
+from app.models import Student, User, UserRole
 from app.security import decode_access_token
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -67,3 +67,21 @@ def require_roles(*roles: UserRole) -> Callable:
         return current_user
 
     return role_checker
+
+
+def get_current_student(
+    current_user: User = Depends(require_roles(UserRole.STUDENT)),
+    db: Session = Depends(get_db),
+) -> Student:
+    student = (
+        db.query(Student)
+        .options(joinedload(Student.user))
+        .filter(Student.user_id == current_user.id)
+        .first()
+    )
+    if not student:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Student profile not found.",
+        )
+    return student

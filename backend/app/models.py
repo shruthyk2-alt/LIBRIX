@@ -68,6 +68,35 @@ class PurchaseRequestStatus(str, enum.Enum):
     CANCELLED = "CANCELLED"
 
 
+class CopyCondition(str, enum.Enum):
+    GOOD = "GOOD"
+    MINOR_DAMAGE = "MINOR_DAMAGE"
+    DAMAGED = "DAMAGED"
+    MAINTENANCE = "MAINTENANCE"
+
+
+class WaitingListStatus(str, enum.Enum):
+    WAITING = "WAITING"
+    OFFERED = "OFFERED"
+    FULFILLED = "FULFILLED"
+    EXPIRED = "EXPIRED"
+    CANCELLED = "CANCELLED"
+
+
+class RenewalStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    CANCELLED = "CANCELLED"
+
+
+class SuggestionStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    ADDED_TO_INVENTORY = "ADDED_TO_INVENTORY"
+
+
 class NotificationType(str, enum.Enum):
     INFO = "INFO"
     SUCCESS = "SUCCESS"
@@ -127,6 +156,15 @@ class Student(Base):
         "PurchaseRequest", back_populates="student"
     )
     sales: Mapped[list["Sale"]] = relationship("Sale", back_populates="student")
+    waiting_list_entries: Mapped[list["WaitingListEntry"]] = relationship(
+        "WaitingListEntry", back_populates="student", cascade="all, delete-orphan"
+    )
+    renewal_requests: Mapped[list["RenewalRequest"]] = relationship(
+        "RenewalRequest", back_populates="student", cascade="all, delete-orphan"
+    )
+    book_suggestions: Mapped[list["BookSuggestion"]] = relationship(
+        "BookSuggestion", back_populates="student", cascade="all, delete-orphan"
+    )
 
 
 class Librarian(Base):
@@ -165,6 +203,9 @@ class Book(Base):
     copies: Mapped[list["BookCopy"]] = relationship(
         "BookCopy", back_populates="book", cascade="all, delete-orphan"
     )
+    waiting_list_entries: Mapped[list["WaitingListEntry"]] = relationship(
+        "WaitingListEntry", back_populates="book", cascade="all, delete-orphan"
+    )
 
 
 class BookCopy(Base):
@@ -178,8 +219,13 @@ class BookCopy(Base):
     status: Mapped[CopyStatus] = mapped_column(
         Enum(CopyStatus), default=CopyStatus.AVAILABLE, nullable=False, index=True
     )
-    shelf_location: Mapped[str] = mapped_column(String(100), default="General Stack A", nullable=False)
-    condition: Mapped[str] = mapped_column(String(60), default="Good", nullable=False)
+    shelf_location: Mapped[str] = mapped_column(String(160), default="Main Library · Floor 1 · Block A · Rack 01 · Shelf 01", nullable=False)
+    building: Mapped[str] = mapped_column(String(80), default="Main Library", nullable=False)
+    floor: Mapped[str] = mapped_column(String(20), default="1", nullable=False)
+    block: Mapped[str] = mapped_column(String(20), default="A", nullable=False)
+    rack: Mapped[str] = mapped_column(String(20), default="01", nullable=False)
+    shelf: Mapped[str] = mapped_column(String(20), default="01", nullable=False)
+    condition: Mapped[str] = mapped_column(String(60), default="GOOD", nullable=False)
     eligible_for_sale: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     sale_price: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -194,6 +240,9 @@ class BookCopy(Base):
         "PurchaseRequest", back_populates="book_copy"
     )
     sales: Mapped[list["Sale"]] = relationship("Sale", back_populates="book_copy")
+    condition_history: Mapped[list["ConditionHistory"]] = relationship(
+        "ConditionHistory", back_populates="book_copy", cascade="all, delete-orphan"
+    )
 
 
 class Reservation(Base):
@@ -257,6 +306,7 @@ class BorrowRecord(Base):
     status: Mapped[BorrowStatus] = mapped_column(
         Enum(BorrowStatus), default=BorrowStatus.ISSUED, nullable=False, index=True
     )
+    renewal_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reminder_3d_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     reminder_due_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     reminder_overdue_sent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -274,6 +324,9 @@ class BorrowRecord(Base):
     returned_by: Mapped[Optional["User"]] = relationship("User", foreign_keys=[returned_by_id])
     purchase_requests: Mapped[list["PurchaseRequest"]] = relationship(
         "PurchaseRequest", back_populates="borrow_record"
+    )
+    renewal_requests: Mapped[list["RenewalRequest"]] = relationship(
+        "RenewalRequest", back_populates="borrow_record", cascade="all, delete-orphan"
     )
 
 
@@ -388,3 +441,113 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+class WaitingListEntry(Base):
+    __tablename__ = "waiting_list_entries"
+    __table_args__ = (
+        Index("ix_waitlist_book_status_created", "book_id", "status", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    book_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    student_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[WaitingListStatus] = mapped_column(
+        Enum(WaitingListStatus), default=WaitingListStatus.WAITING, nullable=False, index=True
+    )
+    offered_copy_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("book_copies.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    offered_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    offer_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    book: Mapped["Book"] = relationship("Book", back_populates="waiting_list_entries")
+    student: Mapped["Student"] = relationship("Student", back_populates="waiting_list_entries")
+    offered_copy: Mapped[Optional["BookCopy"]] = relationship("BookCopy")
+
+
+class RenewalRequest(Base):
+    __tablename__ = "renewal_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    borrow_record_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("borrow_records.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    student_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    requested_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[RenewalStatus] = mapped_column(
+        Enum(RenewalStatus), default=RenewalStatus.PENDING, nullable=False, index=True
+    )
+    previous_due_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    new_due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reviewed_by_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    librarian_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    borrow_record: Mapped["BorrowRecord"] = relationship("BorrowRecord", back_populates="renewal_requests")
+    student: Mapped["Student"] = relationship("Student", back_populates="renewal_requests")
+    reviewed_by: Mapped[Optional["User"]] = relationship("User", foreign_keys=[reviewed_by_id])
+
+
+class BookSuggestion(Base):
+    __tablename__ = "book_suggestions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    student_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    author: Mapped[str] = mapped_column(String(200), nullable=False)
+    isbn: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[SuggestionStatus] = mapped_column(
+        Enum(SuggestionStatus), default=SuggestionStatus.PENDING, nullable=False, index=True
+    )
+    reviewed_by_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    librarian_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    student: Mapped["Student"] = relationship("Student", back_populates="book_suggestions")
+    reviewed_by: Mapped[Optional["User"]] = relationship("User", foreign_keys=[reviewed_by_id])
+
+
+class ConditionHistory(Base):
+    __tablename__ = "condition_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    book_copy_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("book_copies.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    previous_condition: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    new_condition: Mapped[str] = mapped_column(String(60), nullable=False)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    recorded_by_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+    book_copy: Mapped["BookCopy"] = relationship("BookCopy", back_populates="condition_history")
+    recorded_by: Mapped[Optional["User"]] = relationship("User", foreign_keys=[recorded_by_id])

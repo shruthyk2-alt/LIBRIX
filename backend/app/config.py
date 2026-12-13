@@ -1,13 +1,17 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import List
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_SQLITE_URL = f"sqlite:///{(BACKEND_DIR / 'librix.db').as_posix()}"
 
 
 class Settings(BaseSettings):
     APP_NAME: str = "LIBRIX"
     ENVIRONMENT: str = "development"
-    DATABASE_URL: str = "sqlite:///./librix.db"
+    DATABASE_URL: str = DEFAULT_SQLITE_URL
 
     JWT_SECRET_KEY: str = "librix-dev-secret-change-me-in-production"
     JWT_ALGORITHM: str = "HS256"

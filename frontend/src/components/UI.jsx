@@ -22,6 +22,12 @@ export function StatusBadge({ status }) {
     PENDING: 'bg-[#D99A32]/15 text-[#9E6A12] ring-[#D99A32]/30',
     APPROVED: 'bg-[#238653]/10 text-[#238653] ring-[#238653]/25',
     REJECTED: 'bg-[#D9534F]/10 text-[#D9534F] ring-[#D9534F]/25',
+    WAITING: 'bg-[#D99A32]/15 text-[#9E6A12] ring-[#D99A32]/30',
+    OFFERED: 'bg-[#238653]/15 text-[#238653] ring-[#238653]/30',
+    ADDED_TO_INVENTORY: 'bg-[#238653]/10 text-[#238653] ring-[#238653]/25',
+    GOOD: 'bg-[#238653]/10 text-[#238653] ring-[#238653]/25',
+    MINOR_DAMAGE: 'bg-[#D99A32]/15 text-[#9E6A12] ring-[#D99A32]/30',
+    DAMAGED: 'bg-[#D9534F]/10 text-[#D9534F] ring-[#D9534F]/25',
     STUDENT: 'bg-[#EAF2FF] text-[#3978D5] ring-[#3978D5]/25',
     LIBRARIAN: 'bg-[#238653]/10 text-[#238653] ring-[#238653]/25',
     ADMIN: 'bg-[#10264A]/10 text-[#10264A] ring-[#10264A]/25',
@@ -32,7 +38,7 @@ export function StatusBadge({ status }) {
         styles[s] || 'bg-slate-100 text-slate-700 ring-slate-400/25'
       }`}
     >
-      {s}
+      {s.replace(/_/g, ' ')}
     </span>
   );
 }

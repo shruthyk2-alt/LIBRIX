@@ -19,9 +19,12 @@ from app.models import (
     Student,
     User,
     UserRole,
+    WaitingListEntry,
+    WaitingListStatus,
     ensure_utc,
     utcnow,
 )
+from app.services.extended_service import expire_waiting_list_offers
 from app.services.library_service import (
     generate_qr_base64,
     process_overdue_and_reminders,
@@ -79,6 +82,7 @@ def get_student_dashboard(
     db: Session = Depends(get_db),
 ):
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
     process_overdue_and_reminders(db)
 
     student = db.query(Student).filter(Student.user_id == current_user.id).first()
@@ -94,6 +98,7 @@ def get_student_dashboard(
             joinedload(BorrowRecord.issued_by),
             joinedload(BorrowRecord.returned_by),
             joinedload(BorrowRecord.purchase_requests),
+            joinedload(BorrowRecord.renewal_requests),
         )
         .filter(
             BorrowRecord.student_id == student.id,
@@ -128,24 +133,46 @@ def get_student_dashboard(
 
     recent_books = (
         db.query(Book)
-        .options(joinedload(Book.copies))
+        .options(joinedload(Book.copies), joinedload(Book.waiting_list_entries))
         .order_by(Book.created_at.desc(), Book.id.desc())
         .limit(6)
         .all()
     )
 
-    # Recommended books matched to student's department
-    pref_cats = _recommended_categories_for_department(student.department)
-    rec_books = (
-        db.query(Book)
-        .options(joinedload(Book.copies))
-        .filter(Book.category.in_(pref_cats))
-        .order_by(Book.id.asc())
-        .limit(6)
+    # Personalised recommendations combining department + reading/borrowing history
+    past_borrows = (
+        db.query(BorrowRecord)
+        .options(joinedload(BorrowRecord.book_copy).joinedload(BookCopy.book))
+        .filter(BorrowRecord.student_id == student.id)
         .all()
     )
+    borrowed_book_ids = {b.book_copy.book_id for b in past_borrows if b.book_copy}
+    history_cats = [b.book_copy.book.category for b in past_borrows if b.book_copy and b.book_copy.book]
+    pref_cats = list(dict.fromkeys(history_cats + _recommended_categories_for_department(student.department)))
+
+    candidate_books = (
+        db.query(Book)
+        .options(joinedload(Book.copies), joinedload(Book.waiting_list_entries))
+        .filter(Book.category.in_(pref_cats))
+        .order_by(Book.id.asc())
+        .all()
+    )
+    # Prefer books with available copies that the student hasn't already borrowed
+    rec_books = [
+        b for b in candidate_books
+        if b.id not in borrowed_book_ids and any(c.status.value == "AVAILABLE" for c in b.copies)
+    ][:6]
     if len(rec_books) < 4:
-        rec_books = recent_books[:4]
+        rec_books = candidate_books[:6] or recent_books[:4]
+
+    active_waitlist_count = (
+        db.query(WaitingListEntry)
+        .filter(
+            WaitingListEntry.student_id == student.id,
+            WaitingListEntry.status.in_([WaitingListStatus.WAITING, WaitingListStatus.OFFERED]),
+        )
+        .count()
+    )
 
     notifications = (
         db.query(Notification)
@@ -232,6 +259,7 @@ def get_student_dashboard(
             "due_soon": len(due_soon),
             "overdue": len(overdue),
             "unread_notifications": unread_count,
+            "waiting_list": active_waitlist_count,
         },
         "active_borrows": serialized_borrows,
         "active_reservations": [serialize_reservation(r) for r in active_reservations],
@@ -260,6 +288,7 @@ def list_students(
     db: Session = Depends(get_db),
 ):
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
     process_overdue_and_reminders(db)
 
     query = db.query(Student).options(joinedload(Student.user)).join(User)
@@ -330,6 +359,7 @@ def lookup_student_by_card_or_qr(
 ):
     """Look up a student via scanned QR payload (LIBRIX:CARD:...), Digital Card ID, or 10-char Student ID."""
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
     process_overdue_and_reminders(db)
 
     clean = query.strip()
@@ -376,6 +406,7 @@ def lookup_student_by_card_or_qr(
             joinedload(BorrowRecord.issued_by),
             joinedload(BorrowRecord.returned_by),
             joinedload(BorrowRecord.purchase_requests),
+            joinedload(BorrowRecord.renewal_requests),
         )
         .filter(
             BorrowRecord.student_id == student.id,

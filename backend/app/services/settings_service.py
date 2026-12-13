@@ -11,6 +11,9 @@ DEFAULT_SETTINGS: Dict[str, tuple[str, str]] = {
     "borrow_days": (str(settings.DEFAULT_BORROW_DAYS), "Standard loan period in days for issued books"),
     "max_active_reservations": (str(settings.DEFAULT_MAX_ACTIVE_RESERVATIONS), "Maximum simultaneous active reservations per student"),
     "max_active_borrows": (str(settings.DEFAULT_MAX_ACTIVE_BORROWS), "Maximum simultaneous borrowed books per student"),
+    "max_renewals_per_borrow": ("2", "Maximum approved renewals allowed per borrowing record"),
+    "renewal_extension_days": ("7", "Default number of days added when a book renewal is approved"),
+    "waitlist_offer_hours": ("12", "Hours a waiting-list student has to claim an offered copy"),
     "contact_email": ("library@librix.edu", "Support email address shown to students"),
 }
 

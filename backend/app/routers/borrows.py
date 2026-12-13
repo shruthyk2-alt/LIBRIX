@@ -18,7 +18,7 @@ from app.models import (
     UserRole,
     ensure_utc,
 )
-from app.schemas import BorrowRecordOut, ConfirmPickupRequest, DirectIssueRequest
+from app.schemas import BorrowRecordOut, ConfirmPickupRequest, DirectIssueRequest, ReturnBookRequest
 from app.services.library_service import (
     confirm_reservation_pickup,
     issue_book_directly,
@@ -38,6 +38,7 @@ def _base_borrow_query(db: Session):
         joinedload(BorrowRecord.issued_by),
         joinedload(BorrowRecord.returned_by),
         joinedload(BorrowRecord.purchase_requests),
+        joinedload(BorrowRecord.renewal_requests),
     )
 
 
@@ -81,6 +82,7 @@ def direct_issue(
 def return_book(
     borrow_id: int,
     request: Request,
+    payload: Optional[ReturnBookRequest] = None,
     current_user: User = Depends(require_roles(UserRole.LIBRARIAN, UserRole.ADMIN)),
     db: Session = Depends(get_db),
 ):
@@ -88,6 +90,8 @@ def return_book(
         db,
         librarian_user=current_user,
         borrow_record_id=borrow_id,
+        condition=payload.condition if payload else None,
+        condition_notes=payload.condition_notes if payload else None,
         ip_address=get_client_ip(request),
     )
     loaded = _base_borrow_query(db).filter(BorrowRecord.id == borrow.id).first()

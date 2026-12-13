@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.deps import get_client_ip, require_roles
-from app.models import Book, BookCopy, CopyStatus, User, UserRole
+from app.models import Book, BookCopy, ConditionHistory, CopyStatus, User, UserRole
 from app.schemas import (
     BookCopyCreate,
     BookCopyOut,
@@ -15,8 +15,15 @@ from app.schemas import (
     BookCreate,
     BookOut,
     BookUpdate,
+    ConditionHistoryOut,
 )
 from app.services.audit import log_audit
+from app.services.extended_service import (
+    expire_waiting_list_offers,
+    format_shelf_location,
+    offer_copy_to_next_waitlisted,
+    record_condition_change,
+)
 from app.services.library_service import release_expired_reservations, serialize_book
 
 router = APIRouter(prefix="/api", tags=["Books & Inventory"])
@@ -36,8 +43,9 @@ def list_books(
     db: Session = Depends(get_db),
 ):
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
 
-    query = db.query(Book).options(joinedload(Book.copies))
+    query = db.query(Book).options(joinedload(Book.copies), joinedload(Book.waiting_list_entries))
 
     if q and q.strip():
         clean = q.strip().lstrip("#")
@@ -100,7 +108,13 @@ def list_categories(db: Session = Depends(get_db)):
 @router.get("/books/{book_id}", response_model=BookOut)
 def get_book(book_id: int, db: Session = Depends(get_db)):
     release_expired_reservations(db)
-    book = db.query(Book).options(joinedload(Book.copies)).filter(Book.id == book_id).first()
+    expire_waiting_list_offers(db)
+    book = (
+        db.query(Book)
+        .options(joinedload(Book.copies), joinedload(Book.waiting_list_entries))
+        .filter(Book.id == book_id)
+        .first()
+    )
     if not book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found.")
     return serialize_book(book)
@@ -247,6 +261,11 @@ def list_copies(
             accession_number=c.accession_number,
             status=c.status,
             shelf_location=c.shelf_location,
+            building=c.building or "Main Library",
+            floor=c.floor or "1",
+            block=c.block or "A",
+            rack=c.rack or "01",
+            shelf=c.shelf or "01",
             condition=c.condition,
             eligible_for_sale=c.eligible_for_sale,
             sale_price=c.sale_price,
@@ -280,18 +299,40 @@ def create_book_copy(
 
     eligible = payload.eligible_for_sale or book.eligible_for_sale
     price = payload.sale_price if payload.sale_price is not None else book.sale_price
+    computed_shelf = (
+        payload.shelf_location.strip()
+        if payload.shelf_location and payload.shelf_location.strip()
+        else format_shelf_location(payload.building, payload.floor, payload.block, payload.rack, payload.shelf)
+    )
+    initial_status = CopyStatus.MAINTENANCE if payload.condition == "MAINTENANCE" else payload.status
 
     copy = BookCopy(
         book_id=payload.book_id,
         accession_number=acc,
-        status=payload.status,
-        shelf_location=payload.shelf_location,
+        status=initial_status,
+        shelf_location=computed_shelf,
+        building=payload.building,
+        floor=payload.floor,
+        block=payload.block,
+        rack=payload.rack,
+        shelf=payload.shelf,
         condition=payload.condition,
         eligible_for_sale=eligible,
         sale_price=price,
     )
     db.add(copy)
     db.flush()
+
+    record_condition_change(
+        db,
+        copy=copy,
+        previous_condition=None,
+        new_condition=copy.condition,
+        recorded_by_id=current_user.id,
+        notes="Initial intake condition recorded.",
+    )
+    if copy.status == CopyStatus.AVAILABLE:
+        offer_copy_to_next_waitlisted(db, copy)
 
     log_audit(
         db,
@@ -325,6 +366,10 @@ def update_book_copy(
         )
 
     update_data = payload.model_dump(exclude_unset=True)
+    condition_notes = update_data.pop("condition_notes", None)
+    prev_condition = copy.condition
+    prev_status = copy.status
+
     if "status" in update_data and update_data["status"] is not None:
         new_status = update_data["status"]
         if copy.status in (CopyStatus.RESERVED, CopyStatus.ISSUED):
@@ -341,6 +386,30 @@ def update_book_copy(
     for k, v in update_data.items():
         setattr(copy, k, v)
 
+    # Sync structured shelf_location whenever any locator component changed
+    if any(k in update_data for k in ("building", "floor", "block", "rack", "shelf")) and "shelf_location" not in update_data:
+        copy.shelf_location = format_shelf_location(
+            copy.building, copy.floor, copy.block, copy.rack, copy.shelf
+        )
+
+    # Condition MAINTENANCE automatically sets AVAILABLE copy to MAINTENANCE so it cannot be reserved
+    if "condition" in update_data:
+        if copy.condition == "MAINTENANCE" and copy.status == CopyStatus.AVAILABLE:
+            copy.status = CopyStatus.MAINTENANCE
+        if copy.condition != prev_condition or condition_notes:
+            record_condition_change(
+                db,
+                copy=copy,
+                previous_condition=prev_condition,
+                new_condition=copy.condition,
+                recorded_by_id=current_user.id,
+                notes=condition_notes or f"Condition updated from {prev_condition} to {copy.condition}.",
+            )
+
+    db.flush()
+    if prev_status == CopyStatus.MAINTENANCE and copy.status == CopyStatus.AVAILABLE:
+        offer_copy_to_next_waitlisted(db, copy)
+
     log_audit(
         db,
         actor_user_id=current_user.id,
@@ -353,6 +422,37 @@ def update_book_copy(
     db.commit()
     db.refresh(copy)
     return copy
+
+
+@router.get("/copies/{copy_id}/condition-history", response_model=List[ConditionHistoryOut])
+def get_copy_condition_history(
+    copy_id: int,
+    current_user: User = Depends(require_roles(UserRole.LIBRARIAN, UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+):
+    copy = db.query(BookCopy).filter(BookCopy.id == copy_id).first()
+    if not copy:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Physical copy not found.")
+    rows = (
+        db.query(ConditionHistory)
+        .options(joinedload(ConditionHistory.recorded_by))
+        .filter(ConditionHistory.book_copy_id == copy_id)
+        .order_by(ConditionHistory.created_at.desc(), ConditionHistory.id.desc())
+        .all()
+    )
+    return [
+        ConditionHistoryOut(
+            id=r.id,
+            book_copy_id=r.book_copy_id,
+            accession_number=copy.accession_number,
+            previous_condition=r.previous_condition,
+            new_condition=r.new_condition,
+            notes=r.notes,
+            recorded_by_name=r.recorded_by.full_name if r.recorded_by else "System",
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
 
 
 @router.delete("/copies/{copy_id}")

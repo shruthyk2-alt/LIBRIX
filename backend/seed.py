@@ -7,19 +7,26 @@ from app.database import Base, SessionLocal, engine
 from app.models import (
     Book,
     BookCopy,
+    BookSuggestion,
     BorrowRecord,
     BorrowStatus,
+    ConditionHistory,
     CopyStatus,
     Librarian,
     NotificationType,
     PurchaseRequest,
     PurchaseRequestStatus,
+    RenewalRequest,
+    RenewalStatus,
     Reservation,
     ReservationStatus,
     Sale,
     Student,
+    SuggestionStatus,
     User,
     UserRole,
+    WaitingListEntry,
+    WaitingListStatus,
     utcnow,
 )
 from app.security import hash_password
@@ -34,6 +41,7 @@ def seed_database() -> None:
         ensure_default_settings(db)
 
         if db.query(User).count() > 0:
+            seed_extended_demo_data(db)
             return
 
         now = utcnow()
@@ -732,8 +740,210 @@ def seed_database() -> None:
             details={"books": len(books_catalog), "copies": len(copies_by_acc), "demo_users": 5},
         )
         db.commit()
+        seed_extended_demo_data(db)
     finally:
         db.close()
+
+
+CATEGORY_LOCATION_MAP = {
+    "Programming": ("Main Library", "2", "A", "01"),
+    "Computer Science": ("Main Library", "2", "A", "04"),
+    "Electronics": ("Main Library", "2", "B", "02"),
+    "Mathematics": ("Main Library", "1", "C", "01"),
+    "Engineering": ("Engineering Annex", "1", "B", "05"),
+    "Physics": ("Science Block", "1", "D", "02"),
+    "Science": ("Science Block", "1", "D", "04"),
+    "Fiction": ("Main Library", "G", "F", "01"),
+    "General Knowledge": ("Main Library", "G", "G", "02"),
+}
+
+CONDITION_NORMALIZE = {
+    "good": "GOOD",
+    "excellent": "GOOD",
+    "new": "GOOD",
+    "fair": "MINOR_DAMAGE",
+    "minor_damage": "MINOR_DAMAGE",
+    "damaged": "DAMAGED",
+    "maintenance": "MAINTENANCE",
+    "under repair": "MAINTENANCE",
+}
+
+
+def format_shelf_location(building: str, floor: str, block: str, rack: str, shelf: str) -> str:
+    return f"{building} · Floor {floor} · Block {block} · Rack {rack} · Shelf {shelf}"
+
+
+def seed_extended_demo_data(db) -> None:
+    """Idempotently backfill structured shelf locations, standardized conditions,
+    waiting-list demo book, renewal request, suggestions, and condition history."""
+    now = utcnow()
+    librarian_user = db.query(User).filter(User.role == UserRole.LIBRARIAN).first()
+    st1 = db.query(Student).filter(Student.usn == "1KT25EC052").first()
+    st2 = db.query(Student).filter(Student.usn == "1KT25CS041").first()
+    st3 = db.query(Student).filter(Student.usn == "1KT25ME018").first()
+
+    # 1. Standardize copy conditions & structured shelf locator fields
+    all_copies = db.query(BookCopy).all()
+    for idx, copy in enumerate(all_copies):
+        changed = False
+        norm_cond = CONDITION_NORMALIZE.get((copy.condition or "GOOD").strip().lower(), "GOOD")
+        if copy.status == CopyStatus.MAINTENANCE:
+            norm_cond = "MAINTENANCE"
+        if copy.condition != norm_cond:
+            copy.condition = norm_cond
+            changed = True
+
+        cat = copy.book.category if copy.book else "Programming"
+        bldg, flr, blk, base_rack = CATEGORY_LOCATION_MAP.get(cat, ("Main Library", "1", "A", "01"))
+        shelf_num = f"{(idx % 5) + 1:02d}"
+        if "·" not in (copy.shelf_location or ""):
+            copy.building = bldg
+            copy.floor = flr
+            copy.block = blk
+            copy.rack = base_rack
+            copy.shelf = shelf_num
+            copy.shelf_location = format_shelf_location(bldg, flr, blk, base_rack, shelf_num)
+            changed = True
+        if changed:
+            db.add(copy)
+    db.flush()
+
+    # 2. Seed a high-demand unavailable book for immediate Waiting List demo
+    wl_book = db.query(Book).filter(Book.isbn == "978-0134494166").first()
+    if not wl_book and st2 and st3 and librarian_user:
+        wl_book = Book(
+            title="Clean Architecture: A Craftsman's Guide to Software Structure",
+            author="Robert C. Martin",
+            isbn="978-0134494166",
+            publisher="Prentice Hall",
+            edition="1st Edition",
+            category="Programming",
+            cover_url="https://images.unsplash.com/photo-1515879218367-8466d910aaa4?auto=format&fit=crop&w=400&q=80",
+            description="Universal rules of software architecture, SOLID boundaries, and maintainable system design.",
+            eligible_for_sale=True,
+            sale_price=Decimal("780.00"),
+        )
+        db.add(wl_book)
+        db.flush()
+
+        wl_copy = BookCopy(
+            book_id=wl_book.id,
+            accession_number="20901",
+            status=CopyStatus.ISSUED,
+            building="Main Library",
+            floor="2",
+            block="A",
+            rack="04",
+            shelf="03",
+            shelf_location=format_shelf_location("Main Library", "2", "A", "04", "03"),
+            condition="GOOD",
+            eligible_for_sale=True,
+            sale_price=Decimal("780.00"),
+        )
+        db.add(wl_copy)
+        db.flush()
+
+        db.add(
+            BorrowRecord(
+                student_id=st2.id,
+                book_copy_id=wl_copy.id,
+                issued_by_id=librarian_user.id,
+                issued_at=now - timedelta(days=5),
+                due_date=now + timedelta(days=9),
+                status=BorrowStatus.ISSUED,
+            )
+        )
+        db.add(
+            WaitingListEntry(
+                book_id=wl_book.id,
+                student_id=st3.id,
+                status=WaitingListStatus.WAITING,
+                created_at=now - timedelta(hours=6),
+            )
+        )
+        db.flush()
+
+    # 3. Seed sample Condition History entries
+    if db.query(ConditionHistory).count() == 0 and librarian_user:
+        maint_copy = db.query(BookCopy).filter(BookCopy.accession_number == "10544").first()
+        hp_copy = db.query(BookCopy).filter(BookCopy.accession_number == "10285").first()
+        if maint_copy:
+            db.add(
+                ConditionHistory(
+                    book_copy_id=maint_copy.id,
+                    previous_condition="MINOR_DAMAGE",
+                    new_condition="MAINTENANCE",
+                    notes="Spine rebinding scheduled with library preservation desk.",
+                    recorded_by_id=librarian_user.id,
+                    created_at=now - timedelta(days=4),
+                )
+            )
+        if hp_copy:
+            db.add(
+                ConditionHistory(
+                    book_copy_id=hp_copy.id,
+                    previous_condition=None,
+                    new_condition="GOOD",
+                    notes="Initial intake inspection passed.",
+                    recorded_by_id=librarian_user.id,
+                    created_at=now - timedelta(days=30),
+                )
+            )
+
+    # 4. Seed sample Renewal Request
+    if db.query(RenewalRequest).count() == 0 and st1:
+        ddia_copy = db.query(BookCopy).filter(BookCopy.accession_number == "20202").first()
+        if ddia_copy:
+            ddia_borrow = (
+                db.query(BorrowRecord)
+                .filter(
+                    BorrowRecord.student_id == st1.id,
+                    BorrowRecord.book_copy_id == ddia_copy.id,
+                    BorrowRecord.status.in_([BorrowStatus.ISSUED, BorrowStatus.OVERDUE]),
+                )
+                .first()
+            )
+            if ddia_borrow:
+                db.add(
+                    RenewalRequest(
+                        borrow_record_id=ddia_borrow.id,
+                        student_id=st1.id,
+                        requested_days=7,
+                        reason="Need one more week to finish distributed systems seminar notes.",
+                        status=RenewalStatus.PENDING,
+                        previous_due_date=ddia_borrow.due_date,
+                    )
+                )
+
+    # 5. Seed sample Book Suggestions
+    if db.query(BookSuggestion).count() == 0 and st1 and st2 and librarian_user:
+        db.add_all(
+            [
+                BookSuggestion(
+                    student_id=st1.id,
+                    title="Making Embedded Systems: Design Patterns for Great Software",
+                    author="Elecia White",
+                    isbn="978-1098151546",
+                    reason="Essential practical handbook for our 3rd semester ECE microcontroller lab.",
+                    status=SuggestionStatus.PENDING,
+                    created_at=now - timedelta(days=2),
+                ),
+                BookSuggestion(
+                    student_id=st2.id,
+                    title="System Design Interview – An Insider's Guide (Vol. 2)",
+                    author="Alex Xu, Sahn Lam",
+                    isbn="978-1736049112",
+                    reason="High demand among CS students preparing for technical internships.",
+                    status=SuggestionStatus.APPROVED,
+                    reviewed_by_id=librarian_user.id,
+                    reviewed_at=now - timedelta(days=1),
+                    librarian_note="Approved for Q1 procurement batch (3 copies ordered).",
+                    created_at=now - timedelta(days=5),
+                ),
+            ]
+        )
+
+    db.commit()
 
 
 if __name__ == "__main__":

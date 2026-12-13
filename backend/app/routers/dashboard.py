@@ -11,19 +11,31 @@ from app.deps import require_roles
 from app.models import (
     Book,
     BookCopy,
+    BookSuggestion,
     BorrowRecord,
     BorrowStatus,
     CopyStatus,
     PurchaseRequest,
     PurchaseRequestStatus,
+    RenewalRequest,
+    RenewalStatus,
     Reservation,
     ReservationStatus,
     Sale,
     Student,
+    SuggestionStatus,
     User,
     UserRole,
+    WaitingListEntry,
+    WaitingListStatus,
     ensure_utc,
     utcnow,
+)
+from app.services.extended_service import (
+    expire_waiting_list_offers,
+    serialize_renewal_request,
+    serialize_suggestion,
+    serialize_waitlist_entry,
 )
 from app.services.library_service import (
     process_overdue_and_reminders,
@@ -164,9 +176,32 @@ def _build_analytics_charts(db: Session) -> dict:
         ],
     }
 
+    # 7. Most Requested Books (Reservations + Waiting List demand)
+    req_scores: dict[int, dict] = {}
+    for b_id, b_title, cnt in (
+        db.query(Book.id, Book.title, func.count(Reservation.id))
+        .join(BookCopy, Book.id == BookCopy.book_id)
+        .join(Reservation, BookCopy.id == Reservation.book_copy_id)
+        .group_by(Book.id, Book.title)
+        .all()
+    ):
+        req_scores[b_id] = {"title": b_title[:26] + ("…" if len(b_title) > 26 else ""), "full_title": b_title, "requests": cnt}
+    for b_id, b_title, cnt in (
+        db.query(Book.id, Book.title, func.count(WaitingListEntry.id))
+        .join(WaitingListEntry, Book.id == WaitingListEntry.book_id)
+        .group_by(Book.id, Book.title)
+        .all()
+    ):
+        if b_id in req_scores:
+            req_scores[b_id]["requests"] += cnt
+        else:
+            req_scores[b_id] = {"title": b_title[:26] + ("…" if len(b_title) > 26 else ""), "full_title": b_title, "requests": cnt}
+    most_requested_books = sorted(req_scores.values(), key=lambda x: -x["requests"])[:6]
+
     return {
         "monthly_borrowing_trends": monthly_trends,
         "popular_books": popular_books,
+        "most_requested_books": most_requested_books,
         "category_distribution": category_distribution,
         "inventory_status": inventory_status,
         "reservation_statistics": reservation_statistics,
@@ -199,6 +234,7 @@ def librarian_dashboard(
     db: Session = Depends(get_db),
 ):
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
     process_overdue_and_reminders(db)
 
     now = utcnow()
@@ -216,6 +252,24 @@ def librarian_dashboard(
         .scalar()
         or 0
     )
+    pending_renewals_count = (
+        db.query(func.count(RenewalRequest.id))
+        .filter(RenewalRequest.status == RenewalStatus.PENDING)
+        .scalar()
+        or 0
+    )
+    active_waitlist_count = (
+        db.query(func.count(WaitingListEntry.id))
+        .filter(WaitingListEntry.status.in_([WaitingListStatus.WAITING, WaitingListStatus.OFFERED]))
+        .scalar()
+        or 0
+    )
+    pending_suggestions_count = (
+        db.query(func.count(BookSuggestion.id))
+        .filter(BookSuggestion.status == SuggestionStatus.PENDING)
+        .scalar()
+        or 0
+    )
 
     res_opts = [
         joinedload(Reservation.student).joinedload(Student.user),
@@ -227,6 +281,7 @@ def librarian_dashboard(
         joinedload(BorrowRecord.issued_by),
         joinedload(BorrowRecord.returned_by),
         joinedload(BorrowRecord.purchase_requests),
+        joinedload(BorrowRecord.renewal_requests),
     ]
 
     pending_pickups = (
@@ -292,6 +347,44 @@ def librarian_dashboard(
         .all()
     )
 
+    pending_renewals_rows = (
+        db.query(RenewalRequest)
+        .options(
+            joinedload(RenewalRequest.student).joinedload(Student.user),
+            joinedload(RenewalRequest.borrow_record)
+            .joinedload(BorrowRecord.book_copy)
+            .joinedload(BookCopy.book),
+            joinedload(RenewalRequest.reviewed_by),
+        )
+        .filter(RenewalRequest.status == RenewalStatus.PENDING)
+        .order_by(RenewalRequest.created_at.asc())
+        .limit(8)
+        .all()
+    )
+    active_waitlist_rows = (
+        db.query(WaitingListEntry)
+        .options(
+            joinedload(WaitingListEntry.book),
+            joinedload(WaitingListEntry.student).joinedload(Student.user),
+            joinedload(WaitingListEntry.offered_copy),
+        )
+        .filter(WaitingListEntry.status.in_([WaitingListStatus.WAITING, WaitingListStatus.OFFERED]))
+        .order_by(WaitingListEntry.created_at.asc())
+        .limit(8)
+        .all()
+    )
+    pending_suggestions_rows = (
+        db.query(BookSuggestion)
+        .options(
+            joinedload(BookSuggestion.student).joinedload(Student.user),
+            joinedload(BookSuggestion.reviewed_by),
+        )
+        .filter(BookSuggestion.status == SuggestionStatus.PENDING)
+        .order_by(BookSuggestion.created_at.asc())
+        .limit(8)
+        .all()
+    )
+
     return {
         "stats": {
             "total_book_titles": total_titles,
@@ -303,6 +396,9 @@ def librarian_dashboard(
             "sold_copies": sold_copies,
             "maintenance_copies": maintenance_copies,
             "pending_purchase_requests": pending_purchases,
+            "pending_renewal_requests": pending_renewals_count,
+            "active_waitlist": active_waitlist_count,
+            "pending_suggestions": pending_suggestions_count,
         },
         "active_reservations": [serialize_reservation(r) for r in pending_pickups],
         "recent_reservations": [serialize_reservation(r) for r in recent_reservations],
@@ -310,6 +406,9 @@ def librarian_dashboard(
         "upcoming_due_dates": [serialize_borrow_record(b) for b in upcoming_due],
         "overdue_records": [serialize_borrow_record(b) for b in overdue_records],
         "pending_purchase_requests": [serialize_purchase_request(p) for p in pending_pr_rows],
+        "pending_renewal_requests": [serialize_renewal_request(r) for r in pending_renewals_rows],
+        "active_waitlist_entries": [serialize_waitlist_entry(db, w) for w in active_waitlist_rows],
+        "pending_suggestions": [serialize_suggestion(s) for s in pending_suggestions_rows],
         "recent_returns": [serialize_borrow_record(b) for b in recent_returns],
     }
 
@@ -320,6 +419,7 @@ def librarian_reports(
     db: Session = Depends(get_db),
 ):
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
     process_overdue_and_reminders(db)
     charts = _build_analytics_charts(db)
     sales_count = db.query(func.count(Sale.id)).scalar() or 0
@@ -343,6 +443,7 @@ def admin_dashboard(
     db: Session = Depends(get_db),
 ):
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
     process_overdue_and_reminders(db)
 
     total_students = db.query(func.count(Student.id)).scalar() or 0

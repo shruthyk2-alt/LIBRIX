@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Clock,
   Download,
   Edit3,
@@ -18,6 +19,9 @@ import {
   History,
   Layers,
   LayoutDashboard,
+  Lightbulb,
+  ListOrdered,
+  MapPin,
   Plus,
   QrCode,
   RefreshCw,
@@ -301,6 +305,97 @@ function LibrarianOverview() {
                     </p>
                   </div>
                   <span className="shrink-0 text-slate-500">{formatDate(b.returned_at)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Section 8 & 9: Pending Renewal Requests & Waiting List / Suggestions */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="card p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[#10264A]">Pending Renewal Requests</h3>
+            <button
+              type="button"
+              onClick={() => navigate('/librarian/renewals')}
+              className="text-xs font-semibold text-[#3978D5]"
+            >
+              Review ({data.stats.pending_renewal_requests || 0}) →
+            </button>
+          </div>
+          {(data.pending_renewal_requests || []).length === 0 ? (
+            <p className="py-6 text-center text-xs text-slate-500">No pending renewal requests.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {data.pending_renewal_requests.slice(0, 5).map((rr) => (
+                <div key={rr.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-[#10264A]">
+                      {rr.book_title}{' '}
+                      <span className="font-mono text-slate-500">(#{rr.accession_number})</span>
+                    </p>
+                    <p className="text-slate-500">
+                      {rr.student_name} ({rr.student_usn}) · +{rr.requested_days} days
+                    </p>
+                  </div>
+                  <StatusBadge status={rr.status} />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="card p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[#10264A]">
+              Waiting List ({data.stats.active_waitlist || 0}) &amp; Suggestions ({data.stats.pending_suggestions || 0})
+            </h3>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => navigate('/librarian/waitlist')}
+                className="text-xs font-semibold text-[#3978D5]"
+              >
+                Queue →
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/librarian/suggestions')}
+                className="text-xs font-semibold text-[#3978D5]"
+              >
+                Suggestions →
+              </button>
+            </div>
+          </div>
+          {(data.active_waitlist_entries || []).length === 0 &&
+          (data.pending_suggestions || []).length === 0 ? (
+            <p className="py-6 text-center text-xs text-slate-500">
+              No active waiting-list entries or pending suggestions.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {(data.active_waitlist_entries || []).slice(0, 3).map((w) => (
+                <div key={`wl-${w.id}`} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-[#10264A]">{w.book_title}</p>
+                    <p className="text-slate-500">
+                      Waitlist #{w.queue_position || '—'} · {w.student_name} ({w.student_usn})
+                    </p>
+                  </div>
+                  <StatusBadge status={w.status} />
+                </div>
+              ))}
+              {(data.pending_suggestions || []).slice(0, 2).map((s) => (
+                <div key={`sg-${s.id}`} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-[#10264A]">Suggestion: {s.title}</p>
+                    <p className="text-slate-500">
+                      by {s.author} · from {s.student_name}
+                    </p>
+                  </div>
+                  <StatusBadge status={s.status} />
                 </div>
               ))}
             </div>
@@ -873,12 +968,29 @@ function ManagePhysicalCopies() {
   const pageSize = 12;
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({
+    building: 'Main Library',
+    floor: '1',
+    block: 'A',
+    rack: '01',
+    shelf: '01',
+    condition: 'GOOD',
+    condition_notes: '',
+  });
+  const [historyTarget, setHistoryTarget] = useState(null);
+  const [historyRows, setHistoryRows] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
     book_id: '',
     accession_number: '',
-    shelf_location: 'General Stack A-01',
-    condition: 'Good',
+    building: 'Main Library',
+    floor: '2',
+    block: 'A',
+    rack: '04',
+    shelf: '03',
+    condition: 'GOOD',
     status: 'AVAILABLE',
     eligible_for_sale: false,
     sale_price: '',
@@ -921,7 +1033,11 @@ function ManagePhysicalCopies() {
         body: {
           book_id: Number(form.book_id),
           accession_number: form.accession_number.trim(),
-          shelf_location: form.shelf_location.trim(),
+          building: form.building.trim() || 'Main Library',
+          floor: form.floor.trim() || '1',
+          block: form.block.trim() || 'A',
+          rack: form.rack.trim() || '01',
+          shelf: form.shelf.trim() || '01',
           condition: form.condition,
           status: form.status,
           eligible_for_sale: form.eligible_for_sale,
@@ -945,12 +1061,72 @@ function ManagePhysicalCopies() {
     try {
       await apiFetch(`/api/copies/${copy.id}`, {
         method: 'PUT',
-        body: { status: next },
+        body: {
+          status: next,
+          condition: next === 'MAINTENANCE' ? 'MAINTENANCE' : 'GOOD',
+          condition_notes:
+            next === 'MAINTENANCE'
+              ? 'Moved to maintenance from desk inventory.'
+              : 'Cleared maintenance and restored to available stock.',
+        },
       });
       toast.success(`Copy #${copy.accession_number} marked ${next}.`);
       await load();
     } catch (err) {
       toast.error(err.message);
+    }
+  };
+
+  const openEditCopy = (copy) => {
+    setEditTarget(copy);
+    setEditForm({
+      building: copy.building || 'Main Library',
+      floor: copy.floor || '1',
+      block: copy.block || 'A',
+      rack: copy.rack || '01',
+      shelf: copy.shelf || '01',
+      condition: copy.condition || 'GOOD',
+      condition_notes: '',
+    });
+  };
+
+  const handleUpdateCopy = async (e) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setSaving(true);
+    try {
+      await apiFetch(`/api/copies/${editTarget.id}`, {
+        method: 'PUT',
+        body: {
+          building: editForm.building.trim(),
+          floor: editForm.floor.trim(),
+          block: editForm.block.trim(),
+          rack: editForm.rack.trim(),
+          shelf: editForm.shelf.trim(),
+          condition: editForm.condition,
+          condition_notes: editForm.condition_notes.trim() || undefined,
+        },
+      });
+      toast.success(`Updated shelf location & condition for Copy #${editTarget.accession_number}.`);
+      setEditTarget(null);
+      await load();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openConditionHistory = async (copy) => {
+    setHistoryTarget(copy);
+    setHistoryLoading(true);
+    try {
+      setHistoryRows(await apiFetch(`/api/copies/${copy.id}/condition-history`));
+    } catch (err) {
+      toast.error(err.message);
+      setHistoryRows([]);
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -1009,9 +1185,9 @@ function ManagePhysicalCopies() {
                 <tr>
                   <th className="px-5 py-3">Accession #</th>
                   <th className="px-5 py-3">Book Title</th>
-                  <th className="px-5 py-3">Shelf &amp; Condition</th>
+                  <th className="px-5 py-3">Shelf Locator &amp; Condition</th>
                   <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3 text-right">Maintenance</th>
+                  <th className="px-5 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1025,24 +1201,50 @@ function ManagePhysicalCopies() {
                       <p className="text-xs text-slate-500">{c.book_category}</p>
                     </td>
                     <td className="px-5 py-3 text-xs text-slate-600">
-                      {c.shelf_location} · {c.condition}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <MapPin className="h-3.5 w-3.5 text-[#3978D5]" />
+                        <span>{c.shelf_location}</span>
+                      </div>
+                      <div className="mt-1">
+                        <StatusBadge status={c.condition} />
+                      </div>
                     </td>
                     <td className="px-5 py-3">
                       <StatusBadge status={c.status} />
                     </td>
                     <td className="px-5 py-3 text-right">
-                      {c.status === 'AVAILABLE' || c.status === 'MAINTENANCE' ? (
+                      <div className="flex flex-wrap justify-end gap-1.5">
+                        {c.status !== 'SOLD' && (
+                          <button
+                            type="button"
+                            onClick={() => openEditCopy(c)}
+                            className="btn-secondary py-1 px-2 text-xs"
+                            title="Edit Shelf Location & Condition"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Shelf / Cond
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => toggleMaintenance(c)}
-                          className="btn-secondary py-1 px-2.5 text-xs"
+                          onClick={() => openConditionHistory(c)}
+                          className="btn-secondary py-1 px-2 text-xs"
+                          title="View Condition History"
                         >
-                          <Wrench className="h-3.5 w-3.5" />
-                          {c.status === 'MAINTENANCE' ? 'Restore Available' : 'Maintenance'}
+                          <ClipboardList className="h-3.5 w-3.5" />
+                          History
                         </button>
-                      ) : (
-                        <span className="text-xs text-slate-400">Locked</span>
-                      )}
+                        {(c.status === 'AVAILABLE' || c.status === 'MAINTENANCE') && (
+                          <button
+                            type="button"
+                            onClick={() => toggleMaintenance(c)}
+                            className="btn-secondary py-1 px-2 text-xs"
+                          >
+                            <Wrench className="h-3.5 w-3.5" />
+                            {c.status === 'MAINTENANCE' ? 'Restore' : 'Maint'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1128,29 +1330,72 @@ function ManagePhysicalCopies() {
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">Shelf Location</label>
-              <input
-                type="text"
-                required
-                value={form.shelf_location}
-                onChange={(e) => setForm((p) => ({ ...p, shelf_location: e.target.value }))}
-                className="input-field"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">Condition</label>
-              <select
-                value={form.condition}
-                onChange={(e) => setForm((p) => ({ ...p, condition: e.target.value }))}
-                className="input-field"
-              >
-                <option value="New">New</option>
-                <option value="Excellent">Excellent</option>
-                <option value="Good">Good</option>
-                <option value="Fair">Fair</option>
-              </select>
+          <div className="rounded-xl border border-slate-200 bg-[#F6F8FC] p-3 space-y-2.5">
+            <p className="text-xs font-semibold text-[#10264A]">Smart Shelf Locator</p>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+              <div className="col-span-2 sm:col-span-2">
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Building</label>
+                <input
+                  type="text"
+                  required
+                  value={form.building}
+                  onChange={(e) => setForm((p) => ({ ...p, building: e.target.value }))}
+                  className="input-field py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Floor</label>
+                <input
+                  type="text"
+                  required
+                  value={form.floor}
+                  onChange={(e) => setForm((p) => ({ ...p, floor: e.target.value }))}
+                  className="input-field py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Block</label>
+                <input
+                  type="text"
+                  required
+                  value={form.block}
+                  onChange={(e) => setForm((p) => ({ ...p, block: e.target.value }))}
+                  className="input-field py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Rack</label>
+                <input
+                  type="text"
+                  required
+                  value={form.rack}
+                  onChange={(e) => setForm((p) => ({ ...p, rack: e.target.value }))}
+                  className="input-field py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Shelf</label>
+                <input
+                  type="text"
+                  required
+                  value={form.shelf}
+                  onChange={(e) => setForm((p) => ({ ...p, shelf: e.target.value }))}
+                  className="input-field py-1.5 text-xs"
+                />
+              </div>
+              <div className="col-span-2 sm:col-span-4">
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">Condition</label>
+                <select
+                  value={form.condition}
+                  onChange={(e) => setForm((p) => ({ ...p, condition: e.target.value }))}
+                  className="input-field py-1.5 text-xs"
+                >
+                  <option value="GOOD">GOOD</option>
+                  <option value="MINOR_DAMAGE">MINOR DAMAGE</option>
+                  <option value="DAMAGED">DAMAGED</option>
+                  <option value="MAINTENANCE">MAINTENANCE</option>
+                </select>
+              </div>
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-2">
@@ -1162,6 +1407,135 @@ function ManagePhysicalCopies() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Edit Shelf Location & Condition Modal */}
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => setEditTarget(null)}
+        title={editTarget ? `Edit Copy #${editTarget.accession_number}` : 'Edit Copy'}
+        subtitle={editTarget?.book_title}
+      >
+        <form onSubmit={handleUpdateCopy} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <div className="col-span-2 sm:col-span-3">
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Building</label>
+              <input
+                type="text"
+                required
+                value={editForm.building}
+                onChange={(e) => setEditForm((p) => ({ ...p, building: e.target.value }))}
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Floor</label>
+              <input
+                type="text"
+                required
+                value={editForm.floor}
+                onChange={(e) => setEditForm((p) => ({ ...p, floor: e.target.value }))}
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Block</label>
+              <input
+                type="text"
+                required
+                value={editForm.block}
+                onChange={(e) => setEditForm((p) => ({ ...p, block: e.target.value }))}
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Rack</label>
+              <input
+                type="text"
+                required
+                value={editForm.rack}
+                onChange={(e) => setEditForm((p) => ({ ...p, rack: e.target.value }))}
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Shelf</label>
+              <input
+                type="text"
+                required
+                value={editForm.shelf}
+                onChange={(e) => setEditForm((p) => ({ ...p, shelf: e.target.value }))}
+                className="input-field"
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Condition</label>
+              <select
+                value={editForm.condition}
+                onChange={(e) => setEditForm((p) => ({ ...p, condition: e.target.value }))}
+                className="input-field"
+              >
+                <option value="GOOD">GOOD</option>
+                <option value="MINOR_DAMAGE">MINOR DAMAGE</option>
+                <option value="DAMAGED">DAMAGED</option>
+                <option value="MAINTENANCE">MAINTENANCE (locks copy from reservation)</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Inspection / Condition Notes
+            </label>
+            <textarea
+              rows={2}
+              value={editForm.condition_notes}
+              onChange={(e) => setEditForm((p) => ({ ...p, condition_notes: e.target.value }))}
+              placeholder="e.g. Spine slightly worn, pages intact"
+              className="input-field"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setEditTarget(null)} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={saving} className="btn-primary">
+              {saving ? 'Saving...' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Condition History Modal */}
+      <Modal
+        open={Boolean(historyTarget)}
+        onClose={() => setHistoryTarget(null)}
+        title={historyTarget ? `Condition History — #${historyTarget.accession_number}` : 'Condition History'}
+        subtitle={historyTarget?.book_title}
+      >
+        {historyLoading ? (
+          <LoadingState label="Loading condition log..." />
+        ) : historyRows.length === 0 ? (
+          <p className="py-6 text-center text-xs text-slate-500">
+            No condition changes recorded for this copy yet.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100 text-xs">
+            {historyRows.map((h) => (
+              <div key={h.id} className="py-3 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {h.previous_condition && <StatusBadge status={h.previous_condition} />}
+                    {h.previous_condition && <span className="text-slate-400">→</span>}
+                    <StatusBadge status={h.new_condition} />
+                  </div>
+                  <span className="text-[11px] text-slate-400">{formatDateTime(h.created_at)}</span>
+                </div>
+                {h.notes && <p className="text-slate-600">{h.notes}</p>}
+                <p className="text-[11px] text-slate-400">Recorded by: {h.recorded_by_name}</p>
+              </div>
+            ))}
+          </div>
+        )}
       </Modal>
     </div>
   );
@@ -1630,6 +2004,8 @@ function ReturnBooksDesk() {
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [returnTarget, setReturnTarget] = useState(null);
+  const [returnCondition, setReturnCondition] = useState('GOOD');
+  const [returnNotes, setReturnNotes] = useState('');
   const [processing, setProcessing] = useState(false);
 
   const load = useCallback(async () => {
@@ -1655,11 +2031,21 @@ function ReturnBooksDesk() {
     if (!returnTarget) return;
     setProcessing(true);
     try {
-      await apiFetch(`/api/borrows/${returnTarget.id}/return`, { method: 'POST' });
+      await apiFetch(`/api/borrows/${returnTarget.id}/return`, {
+        method: 'POST',
+        body: {
+          condition: returnCondition,
+          condition_notes: returnNotes.trim() || undefined,
+        },
+      });
       toast.success(
-        `Physical return confirmed for copy #${returnTarget.accession_number}. Copy is now AVAILABLE.`
+        `Physical return confirmed for copy #${returnTarget.accession_number} (${
+          returnCondition === 'MAINTENANCE' ? 'placed under MAINTENANCE' : 'restored to AVAILABLE'
+        }).`
       );
       setReturnTarget(null);
+      setReturnCondition('GOOD');
+      setReturnNotes('');
       await load();
     } catch (err) {
       toast.error(err.message);
@@ -1761,18 +2147,52 @@ function ReturnBooksDesk() {
 
       <ConfirmDialog
         open={Boolean(returnTarget)}
-        onClose={() => setReturnTarget(null)}
+        onClose={() => {
+          setReturnTarget(null);
+          setReturnCondition('GOOD');
+          setReturnNotes('');
+        }}
         onConfirm={confirmReturn}
         loading={processing}
         variant="success"
-        title="Confirm Physical Book Return"
+        title="Inspect & Confirm Physical Book Return"
         confirmLabel="Confirm Return"
         message={
           returnTarget
-            ? `Confirm physical return of "${returnTarget.book_title}" (Copy #${returnTarget.accession_number}) from ${returnTarget.student_name} (${returnTarget.student_usn})? Copy status will return to AVAILABLE.`
+            ? `Confirm physical return of "${returnTarget.book_title}" (Copy #${returnTarget.accession_number}) from ${returnTarget.student_name} (${returnTarget.student_usn}).`
             : ''
         }
-      />
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Inspected Copy Condition
+            </label>
+            <select
+              value={returnCondition}
+              onChange={(e) => setReturnCondition(e.target.value)}
+              className="input-field"
+            >
+              <option value="GOOD">GOOD (Return to Available / Offer to Waitlist)</option>
+              <option value="MINOR_DAMAGE">MINOR DAMAGE (Return to Available)</option>
+              <option value="DAMAGED">DAMAGED (Return to Available, Logged)</option>
+              <option value="MAINTENANCE">MAINTENANCE (Hold from circulation for repair)</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Inspection Notes (optional)
+            </label>
+            <input
+              type="text"
+              value={returnNotes}
+              onChange={(e) => setReturnNotes(e.target.value)}
+              placeholder="e.g. Clean condition, no missing pages"
+              className="input-field"
+            />
+          </div>
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }
@@ -2268,7 +2688,496 @@ function LibrarianReports() {
             </ResponsiveContainer>
           </div>
         </div>
+
+        {(data.charts.most_requested_books || []).length > 0 && (
+          <div className="card p-5 lg:col-span-2">
+            <h3 className="text-sm font-bold text-[#10264A]">
+              Most Requested Books (Reservations &amp; Waiting List Demand)
+            </h3>
+            <div className="mt-4 h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={data.charts.most_requested_books} layout="vertical" margin={{ left: 20 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 12 }} />
+                  <YAxis type="category" dataKey="title" width={180} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="requests" name="Total Requests" fill="#10264A" radius={[0, 6, 6, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+function LibrarianWaitingList() {
+  const toast = useToast();
+  const [items, setItems] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = statusFilter ? `?status=${statusFilter}` : '';
+      setItems(await apiFetch(`/api/waitlist${qs}`));
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const sweepOffers = async () => {
+    try {
+      const res = await apiFetch('/api/waitlist/expire-sweep', { method: 'POST' });
+      toast.info(`Offer sweep complete: ${res.expired_offers} expired offer(s) processed.`);
+      await load();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  const cancelEntry = async (entry) => {
+    try {
+      await apiFetch(`/api/waitlist/${entry.id}/cancel`, { method: 'POST' });
+      toast.success(`Cancelled waiting-list entry for ${entry.student_name}.`);
+      await load();
+    } catch (err) {
+      toast.error(err.message);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-lg font-bold text-[#10264A]">Smart Waiting List Queue</h2>
+          <p className="text-sm text-slate-500">
+            Fair FIFO queues automatically notify the next student when a physical copy returns.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="input-field w-40"
+          >
+            <option value="">All Statuses</option>
+            <option value="WAITING">WAITING</option>
+            <option value="OFFERED">OFFERED</option>
+            <option value="FULFILLED">FULFILLED</option>
+            <option value="EXPIRED">EXPIRED</option>
+            <option value="CANCELLED">CANCELLED</option>
+          </select>
+          <button type="button" onClick={sweepOffers} className="btn-secondary text-xs">
+            <RefreshCw className="h-3.5 w-3.5" />
+            Check Expired Offers
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <LoadingState />
+      ) : items.length === 0 ? (
+        <EmptyState icon={ListOrdered} title="No waiting-list entries found" />
+      ) : (
+        <div className="card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-100 text-sm">
+              <thead className="bg-[#F6F8FC] text-left text-xs font-semibold uppercase text-slate-500">
+                <tr>
+                  <th className="px-5 py-3">Queue #</th>
+                  <th className="px-5 py-3">Book</th>
+                  <th className="px-5 py-3">Student</th>
+                  <th className="px-5 py-3">Offer / Window</th>
+                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {items.map((w) => (
+                  <tr key={w.id}>
+                    <td className="px-5 py-3 font-mono text-xs font-bold text-[#10264A]">
+                      {w.queue_position ? `#${w.queue_position}` : '—'}
+                    </td>
+                    <td className="px-5 py-3">
+                      <p className="font-medium text-[#10264A]">{w.book_title}</p>
+                      <p className="text-xs text-slate-500">{w.book_author}</p>
+                    </td>
+                    <td className="px-5 py-3">
+                      <p className="font-medium text-[#10264A]">{w.student_name}</p>
+                      <p className="font-mono text-xs text-slate-500">{w.student_usn}</p>
+                    </td>
+                    <td className="px-5 py-3 text-xs">
+                      {w.status === 'OFFERED' && w.offer_expires_at ? (
+                        <div>
+                          <span className="font-mono font-semibold text-[#238653]">
+                            Copy #{w.offered_accession_number}
+                          </span>
+                          <div>
+                            <CountdownText targetIso={w.offer_expires_at} />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">Joined {formatDateTime(w.created_at)}</span>
+                      )}
+                    </td>
+                    <td className="px-5 py-3">
+                      <StatusBadge status={w.status} />
+                    </td>
+                    <td className="px-5 py-3 text-right">
+                      {w.status === 'WAITING' || w.status === 'OFFERED' ? (
+                        <button
+                          type="button"
+                          onClick={() => cancelEntry(w)}
+                          className="btn-secondary py-1 text-xs text-[#D9534F]"
+                        >
+                          Remove
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LibrarianRenewalRequests() {
+  const toast = useToast();
+  const [items, setItems] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('PENDING');
+  const [loading, setLoading] = useState(true);
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [approveMode, setApproveMode] = useState(true);
+  const [note, setNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = statusFilter ? `?status=${statusFilter}` : '';
+      setItems(await apiFetch(`/api/renewals${qs}`));
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const handleReview = async () => {
+    if (!reviewTarget) return;
+    setSubmitting(true);
+    try {
+      await apiFetch(`/api/renewals/${reviewTarget.id}/review`, {
+        method: 'POST',
+        body: {
+          approve: approveMode,
+          librarian_note: note.trim() || undefined,
+        },
+      });
+      toast.success(
+        approveMode
+          ? `Renewal approved (+${reviewTarget.requested_days} days) for ${reviewTarget.student_name}.`
+          : `Renewal request declined.`
+      );
+      setReviewTarget(null);
+      setNote('');
+      await load();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-lg font-bold text-[#10264A]">Book Renewal Requests</h2>
+          <p className="text-sm text-slate-500">
+            Approve or decline student loan extensions. Renewals automatically respect waiting-list
+            priority.
+          </p>
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="input-field w-44"
+        >
+          <option value="PENDING">Pending Only</option>
+          <option value="">All Requests</option>
+          <option value="APPROVED">Approved</option>
+          <option value="REJECTED">Rejected</option>
+        </select>
+      </div>
+
+      {loading ? (
+        <LoadingState />
+      ) : items.length === 0 ? (
+        <EmptyState icon={RefreshCw} title="No renewal requests found" />
+      ) : (
+        <div className="space-y-4">
+          {items.map((r) => (
+            <div key={r.id} className="card p-5">
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-bold text-[#3978D5]">
+                      Copy #{r.accession_number}
+                    </span>
+                    <StatusBadge status={r.status} />
+                    <span className="rounded bg-[#EAF2FF] px-2 py-0.5 text-xs font-semibold text-[#10264A]">
+                      +{r.requested_days} days
+                    </span>
+                  </div>
+                  <h3 className="text-base font-semibold text-[#10264A]">{r.book_title}</h3>
+                  <p className="text-xs text-slate-600">
+                    {r.student_name} ({r.student_usn}) · Current Due: {formatDate(r.previous_due_date)}
+                    {r.new_due_date ? ` → New Due: ${formatDate(r.new_due_date)}` : ''}
+                  </p>
+                  {r.reason && <p className="text-xs text-slate-500">Student reason: {r.reason}</p>}
+                  {r.librarian_note && (
+                    <p className="text-xs text-slate-500">Librarian note: {r.librarian_note}</p>
+                  )}
+                </div>
+                {r.status === 'PENDING' && (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewTarget(r);
+                        setApproveMode(true);
+                        setNote('');
+                      }}
+                      className="btn-success py-1.5 text-xs"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewTarget(r);
+                        setApproveMode(false);
+                        setNote('');
+                      }}
+                      className="btn-danger py-1.5 text-xs"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(reviewTarget)}
+        onClose={() => setReviewTarget(null)}
+        onConfirm={handleReview}
+        loading={submitting}
+        variant={approveMode ? 'success' : 'danger'}
+        title={approveMode ? 'Approve Book Renewal' : 'Reject Book Renewal'}
+        confirmLabel={approveMode ? 'Approve Extension' : 'Decline Request'}
+        message={
+          reviewTarget
+            ? approveMode
+              ? `Extend "${reviewTarget.book_title}" (Copy #${reviewTarget.accession_number}) for ${reviewTarget.student_name} by ${reviewTarget.requested_days} days?`
+              : `Decline renewal request for "${reviewTarget.book_title}" from ${reviewTarget.student_name}?`
+            : ''
+        }
+      >
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-600">
+            Librarian Note (optional)
+          </label>
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={approveMode ? 'e.g. Approved for 7 additional days' : 'e.g. High exam demand'}
+            className="input-field"
+          />
+        </div>
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+function LibrarianBookSuggestions() {
+  const toast = useToast();
+  const [items, setItems] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [nextStatus, setNextStatus] = useState('APPROVED');
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = statusFilter ? `?status=${statusFilter}` : '';
+      setItems(await apiFetch(`/api/suggestions${qs}`));
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const submitReview = async (e) => {
+    e.preventDefault();
+    if (!reviewTarget) return;
+    setSaving(true);
+    try {
+      await apiFetch(`/api/suggestions/${reviewTarget.id}/review`, {
+        method: 'POST',
+        body: { status: nextStatus, librarian_note: note.trim() || undefined },
+      });
+      toast.success(`Suggestion "${reviewTarget.title}" marked ${nextStatus.replace(/_/g, ' ')}.`);
+      setReviewTarget(null);
+      setNote('');
+      await load();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-lg font-bold text-[#10264A]">Student Book Suggestions</h2>
+          <p className="text-sm text-slate-500">
+            Review acquisition requests submitted by students and track titles added to inventory.
+          </p>
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="input-field w-52"
+        >
+          <option value="">All Suggestions</option>
+          <option value="PENDING">PENDING</option>
+          <option value="APPROVED">APPROVED</option>
+          <option value="ADDED_TO_INVENTORY">ADDED TO INVENTORY</option>
+          <option value="REJECTED">REJECTED</option>
+        </select>
+      </div>
+
+      {loading ? (
+        <LoadingState />
+      ) : items.length === 0 ? (
+        <EmptyState icon={Lightbulb} title="No book suggestions found" />
+      ) : (
+        <div className="space-y-4">
+          {items.map((s) => (
+            <div key={s.id} className="card p-5">
+              <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-semibold text-[#10264A]">{s.title}</h3>
+                    <StatusBadge status={s.status} />
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    by {s.author} {s.isbn ? `· ISBN ${s.isbn}` : ''}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Suggested by {s.student_name} ({s.student_usn}) on {formatDateTime(s.created_at)}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-700">{s.reason}</p>
+                  {s.librarian_note && (
+                    <p className="rounded-lg bg-[#F6F8FC] px-3 py-1.5 text-xs text-slate-600">
+                      <strong>Desk Note:</strong> {s.librarian_note}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReviewTarget(s);
+                    setNextStatus(s.status === 'PENDING' ? 'APPROVED' : s.status);
+                    setNote(s.librarian_note || '');
+                  }}
+                  className="btn-secondary shrink-0 py-1.5 text-xs"
+                >
+                  Update Status
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Modal
+        open={Boolean(reviewTarget)}
+        onClose={() => setReviewTarget(null)}
+        title="Review Book Suggestion"
+        subtitle={reviewTarget?.title}
+      >
+        <form onSubmit={submitReview} className="space-y-4">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">Decision Status</label>
+            <select
+              value={nextStatus}
+              onChange={(e) => setNextStatus(e.target.value)}
+              className="input-field"
+            >
+              <option value="APPROVED">APPROVED (For Purchase)</option>
+              <option value="ADDED_TO_INVENTORY">ADDED TO INVENTORY</option>
+              <option value="REJECTED">REJECTED</option>
+              <option value="PENDING">PENDING</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Note for Student (optional)
+            </label>
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="e.g. Ordered 3 copies for next month's intake"
+              className="input-field"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setReviewTarget(null)} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={saving} className="btn-primary">
+              {saving ? 'Saving...' : 'Save Decision'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -2343,14 +3252,17 @@ export function LibrarianPortal() {
   }, [refreshUnread]);
 
   const navItems = [
-    { to: '/librarian', label: 'Dashboard', icon: LayoutDashboard, end: true },
+    { to: '/librarian', label: 'Overview', icon: LayoutDashboard, end: true },
     { to: '/librarian/books', label: 'Book Inventory', icon: BookOpen },
-    { to: '/librarian/add-book', label: 'Add New Book', icon: BookPlus },
+    { to: '/librarian/add-book', label: 'Add Book', icon: BookPlus },
     { to: '/librarian/copies', label: 'Physical Copies', icon: Hash },
     { to: '/librarian/reservations', label: 'Reservations', icon: Clock },
+    { to: '/librarian/waitlist', label: 'Waiting List', icon: ListOrdered },
     { to: '/librarian/issue', label: 'Issue Books', icon: QrCode },
     { to: '/librarian/return', label: 'Return Books', icon: RotateCcw },
+    { to: '/librarian/renewals', label: 'Renewal Requests', icon: RefreshCw },
     { to: '/librarian/purchases', label: 'Purchase Requests', icon: ShoppingBag },
+    { to: '/librarian/suggestions', label: 'Book Suggestions', icon: Lightbulb },
     { to: '/librarian/students', label: 'Students', icon: Users },
     { to: '/librarian/transactions', label: 'Transactions', icon: History },
     { to: '/librarian/reports', label: 'Reports', icon: BarChart3 },
@@ -2365,9 +3277,12 @@ export function LibrarianPortal() {
         <Route path="add-book" element={<AddBookPage />} />
         <Route path="copies" element={<ManagePhysicalCopies />} />
         <Route path="reservations" element={<LibrarianReservations />} />
+        <Route path="waitlist" element={<LibrarianWaitingList />} />
         <Route path="issue" element={<IssueBooksDesk />} />
         <Route path="return" element={<ReturnBooksDesk />} />
+        <Route path="renewals" element={<LibrarianRenewalRequests />} />
         <Route path="purchases" element={<LibrarianPurchaseRequests />} />
+        <Route path="suggestions" element={<LibrarianBookSuggestions />} />
         <Route path="students" element={<StudentsDirectory />} />
         <Route path="transactions" element={<LibrarianTransactions />} />
         <Route path="reports" element={<LibrarianReports />} />

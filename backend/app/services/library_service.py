@@ -20,16 +20,25 @@ from app.models import (
     NotificationType,
     PurchaseRequest,
     PurchaseRequestStatus,
+    RenewalRequest,
+    RenewalStatus,
     Reservation,
     ReservationStatus,
     Sale,
     Student,
     User,
     UserRole,
+    WaitingListEntry,
+    WaitingListStatus,
     ensure_utc,
     utcnow,
 )
 from app.services.audit import create_notification, log_audit
+from app.services.extended_service import (
+    expire_waiting_list_offers,
+    offer_copy_to_next_waitlisted,
+    record_condition_change,
+)
 from app.services.settings_service import get_int_setting
 
 
@@ -132,6 +141,8 @@ def release_expired_reservations(db: Session) -> int:
             res.status = ReservationStatus.EXPIRED
             if res.book_copy and res.book_copy.status == CopyStatus.RESERVED:
                 res.book_copy.status = CopyStatus.AVAILABLE
+                db.flush()
+                offer_copy_to_next_waitlisted(db, res.book_copy)
             if res.student:
                 create_notification(
                     db,
@@ -283,6 +294,7 @@ def create_reservation_for_student(
 ) -> Reservation:
     """Create a 24-hour reservation with atomic concurrency protection."""
     release_expired_reservations(db)
+    expire_waiting_list_offers(db)
 
     max_res = get_int_setting(db, "max_active_reservations", 3)
     res_hours = get_int_setting(db, "reservation_hours", 24)
@@ -312,6 +324,21 @@ def create_reservation_for_student(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Copy #{copy.accession_number} is currently {copy.status.value} and cannot be reserved.",
+        )
+
+    # Check if this copy is currently held on an active waiting-list offer
+    active_offer = (
+        db.query(WaitingListEntry)
+        .filter(
+            WaitingListEntry.offered_copy_id == book_copy_id,
+            WaitingListEntry.status == WaitingListStatus.OFFERED,
+        )
+        .first()
+    )
+    if active_offer and active_offer.student_id != student.id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Copy #{copy.accession_number} is currently held on a waiting-list offer for another student.",
         )
 
     result = db.execute(
@@ -353,6 +380,8 @@ def create_reservation_for_student(
         expires_at=expires_at,
     )
     db.add(reservation)
+    if active_offer and active_offer.student_id == student.id:
+        active_offer.status = WaitingListStatus.FULFILLED
     db.flush()
 
     book_title = copy.book.title if copy.book else "Book"
@@ -420,6 +449,8 @@ def cancel_student_reservation(
     res.status = ReservationStatus.CANCELLED
     if res.book_copy and res.book_copy.status == CopyStatus.RESERVED:
         res.book_copy.status = CopyStatus.AVAILABLE
+        db.flush()
+        offer_copy_to_next_waitlisted(db, res.book_copy)
 
     log_audit(
         db,
@@ -668,6 +699,8 @@ def process_book_return(
     *,
     librarian_user: User,
     borrow_record_id: int,
+    condition: Optional[str] = None,
+    condition_notes: Optional[str] = None,
     ip_address: Optional[str] = None,
 ) -> BorrowRecord:
     borrow = (
@@ -694,7 +727,22 @@ def process_book_return(
     borrow.returned_by_id = librarian_user.id
 
     if borrow.book_copy:
-        borrow.book_copy.status = CopyStatus.AVAILABLE
+        prev_cond = borrow.book_copy.condition
+        if condition:
+            borrow.book_copy.condition = condition
+            if condition != prev_cond or condition_notes:
+                record_condition_change(
+                    db,
+                    copy=borrow.book_copy,
+                    previous_condition=prev_cond,
+                    new_condition=condition,
+                    recorded_by_id=librarian_user.id,
+                    notes=condition_notes or "Recorded during physical book return inspection.",
+                )
+        if borrow.book_copy.condition == "MAINTENANCE":
+            borrow.book_copy.status = CopyStatus.MAINTENANCE
+        else:
+            borrow.book_copy.status = CopyStatus.AVAILABLE
 
     pending_prs = (
         db.query(PurchaseRequest)
@@ -707,6 +755,22 @@ def process_book_return(
     for pr in pending_prs:
         pr.status = PurchaseRequestStatus.CANCELLED
         pr.librarian_note = "Automatically cancelled because the book was returned."
+
+    pending_renewals = (
+        db.query(RenewalRequest)
+        .filter(
+            RenewalRequest.borrow_record_id == borrow.id,
+            RenewalRequest.status == RenewalStatus.PENDING,
+        )
+        .all()
+    )
+    for rr in pending_renewals:
+        rr.status = RenewalStatus.CANCELLED
+        rr.librarian_note = "Automatically cancelled because the book was returned."
+
+    db.flush()
+    if borrow.book_copy and borrow.book_copy.status == CopyStatus.AVAILABLE:
+        offer_copy_to_next_waitlisted(db, borrow.book_copy)
 
     book_title = borrow.book_copy.book.title if (borrow.book_copy and borrow.book_copy.book) else "Book"
     acc = borrow.book_copy.accession_number if borrow.book_copy else ""
@@ -951,6 +1015,18 @@ def review_purchase_request(
     pr.borrow_record.returned_at = now
     pr.borrow_record.returned_by_id = librarian_user.id
 
+    pending_renewals = (
+        db.query(RenewalRequest)
+        .filter(
+            RenewalRequest.borrow_record_id == pr.borrow_record_id,
+            RenewalRequest.status == RenewalStatus.PENDING,
+        )
+        .all()
+    )
+    for rr in pending_renewals:
+        rr.status = RenewalStatus.CANCELLED
+        rr.librarian_note = "Automatically cancelled because the book was purchased."
+
     sale = Sale(
         purchase_request_id=pr.id,
         student_id=pr.student_id,
@@ -1002,6 +1078,11 @@ def serialize_book(book: Book) -> dict:
     issued = sum(1 for c in copies if c.status == CopyStatus.ISSUED)
     sold = sum(1 for c in copies if c.status == CopyStatus.SOLD)
     maintenance = sum(1 for c in copies if c.status == CopyStatus.MAINTENANCE)
+    waitlist_count = sum(
+        1
+        for w in (book.waiting_list_entries or [])
+        if w.status in (WaitingListStatus.WAITING, WaitingListStatus.OFFERED)
+    )
     return {
         "id": book.id,
         "title": book.title,
@@ -1020,6 +1101,7 @@ def serialize_book(book: Book) -> dict:
         "issued_copies": issued,
         "sold_copies": sold,
         "maintenance_copies": maintenance,
+        "waiting_list_count": waitlist_count,
         "copies": [
             {
                 "id": c.id,
@@ -1027,6 +1109,11 @@ def serialize_book(book: Book) -> dict:
                 "accession_number": c.accession_number,
                 "status": c.status,
                 "shelf_location": c.shelf_location,
+                "building": c.building or "Main Library",
+                "floor": c.floor or "1",
+                "block": c.block or "A",
+                "rack": c.rack or "01",
+                "shelf": c.shelf or "01",
                 "condition": c.condition,
                 "eligible_for_sale": c.eligible_for_sale,
                 "sale_price": c.sale_price,
@@ -1094,6 +1181,10 @@ def serialize_borrow_record(rec: BorrowRecord) -> dict:
     if rec.purchase_requests:
         latest_pr = sorted(rec.purchase_requests, key=lambda p: p.created_at, reverse=True)[0]
 
+    latest_rr = None
+    if rec.renewal_requests:
+        latest_rr = sorted(rec.renewal_requests, key=lambda r: r.created_at, reverse=True)[0]
+
     return {
         "id": rec.id,
         "student_id": rec.student_id,
@@ -1125,6 +1216,11 @@ def serialize_borrow_record(rec: BorrowRecord) -> dict:
             p.status == PurchaseRequestStatus.PENDING for p in (rec.purchase_requests or [])
         ),
         "purchase_request_status": latest_pr.status if latest_pr else None,
+        "renewal_count": rec.renewal_count or 0,
+        "has_pending_renewal_request": any(
+            r.status == RenewalStatus.PENDING for r in (rec.renewal_requests or [])
+        ),
+        "renewal_request_status": latest_rr.status if latest_rr else None,
     }
 
 

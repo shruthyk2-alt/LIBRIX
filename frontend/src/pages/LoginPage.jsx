@@ -162,7 +162,7 @@ export function LoginPage() {
                 Welcome to LIBRIX
               </h1>
               <p className="mt-1.5 text-sm text-slate-500">
-                Sign in to discover, reserve and manage your library books.
+                Your library, now smarter. Sign in to discover, reserve and manage your books.
               </p>
             </div>
 

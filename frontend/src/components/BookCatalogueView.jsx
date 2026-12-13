@@ -31,6 +31,8 @@ export function BookCatalogueView() {
   const [isbnFilter, setIsbnFilter] = useState('');
   const [availableOnly, setAvailableOnly] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 9;
 
   const fetchCatalogue = useCallback(async () => {
     setLoading(true);
@@ -50,6 +52,7 @@ export function BookCatalogueView() {
       ]);
       setBooks(bookData);
       setCategories(catData);
+      setPage(1);
     } catch (err) {
       toast.error(err.message || 'Failed to load book catalogue.');
     } finally {
@@ -59,7 +62,10 @@ export function BookCatalogueView() {
 
   useEffect(() => {
     const timer = setTimeout(fetchCatalogue, 220);
-    return () => clearTimeout(timer);
+    const totalPages = Math.max(1, Math.ceil(books.length / pageSize));
+  const pagedBooks = books.slice((page - 1) * pageSize, page * pageSize);
+
+  return () => clearTimeout(timer);
   }, [fetchCatalogue]);
 
   const clearFilters = () => {
@@ -79,6 +85,9 @@ export function BookCatalogueView() {
       navigate(`/books/${bookId}`);
     }
   };
+
+  const totalPages = Math.max(1, Math.ceil(books.length / pageSize));
+  const pagedBooks = books.slice((page - 1) * pageSize, page * pageSize);
 
   return (
     <div className="space-y-5">
@@ -195,9 +204,17 @@ export function BookCatalogueView() {
 
       {/* Results count */}
       {!loading && books.length > 0 && (
-        <p className="text-xs font-medium text-slate-500">
-          Showing {books.length} title{books.length === 1 ? '' : 's'}
-        </p>
+        <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+          <span>
+            Showing {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, books.length)} of{' '}
+            {books.length} title{books.length === 1 ? '' : 's'}
+          </span>
+          {totalPages > 1 && (
+            <span>
+              Page {page} of {totalPages}
+            </span>
+          )}
+        </div>
       )}
 
       {/* Results Grid */}
@@ -215,8 +232,9 @@ export function BookCatalogueView() {
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {books.map((book) => (
+        <>
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+            {pagedBooks.map((book) => (
             <div
               key={book.id}
               className="card flex flex-col overflow-hidden transition-all hover:border-[#3978D5]/40 hover:shadow-card"
@@ -264,7 +282,9 @@ export function BookCatalogueView() {
                       book.available_copies > 0 ? 'text-[#238653]' : 'text-[#D99A32]'
                     }`}
                   >
-                    {book.available_copies} Available
+                    {book.available_copies > 0
+                      ? `${book.available_copies} Available`
+                      : `Waitlist (${book.waiting_list_count || 0})`}
                   </span>
                 </div>
 
@@ -301,8 +321,46 @@ export function BookCatalogueView() {
                 </button>
               </div>
             </div>
-          ))}
-        </div>
+            ))}
+          </div>
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="btn-secondary py-1.5 text-xs disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <div className="flex items-center gap-1.5">
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setPage(n)}
+                    className={`h-8 w-8 rounded-lg font-semibold transition-colors ${
+                      n === page
+                        ? 'bg-[#10264A] text-white'
+                        : 'text-slate-600 hover:bg-[#EAF2FF] hover:text-[#10264A]'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="btn-secondary py-1.5 text-xs disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

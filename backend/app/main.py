@@ -6,7 +6,20 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.database import Base, SessionLocal, engine
-from app.routers import admin, auth, books, borrows, dashboard, notifications, purchases, reservations, students
+from app.routers import (
+    admin,
+    auth,
+    books,
+    borrows,
+    dashboard,
+    notifications,
+    purchases,
+    renewals,
+    reservations,
+    students,
+    suggestions,
+    waitlist,
+)
 from app.services.scheduler import start_scheduler, stop_scheduler
 from app.services.settings_service import ensure_default_settings
 from seed import seed_database
@@ -65,6 +78,9 @@ app.include_router(students.router)
 app.include_router(notifications.router)
 app.include_router(dashboard.router)
 app.include_router(admin.router)
+app.include_router(waitlist.router)
+app.include_router(renewals.router)
+app.include_router(suggestions.router)
 
 
 @app.get("/api/health", tags=["Health"])

@@ -12,6 +12,9 @@ import {
   CreditCard,
   History,
   LayoutDashboard,
+  Lightbulb,
+  ListOrdered,
+  RefreshCw,
   ShoppingBag,
   Sparkles,
   User as UserIcon,
@@ -610,6 +613,10 @@ function StudentBorrowedBooks() {
   const [purchaseTarget, setPurchaseTarget] = useState(null);
   const [studentNote, setStudentNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [renewalTarget, setRenewalTarget] = useState(null);
+  const [renewalDays, setRenewalDays] = useState(7);
+  const [renewalReason, setRenewalReason] = useState('');
+  const [submittingRenewal, setSubmittingRenewal] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -647,6 +654,32 @@ function StudentBorrowedBooks() {
       toast.error(err.message || 'Could not submit purchase request.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const submitRenewalRequest = async () => {
+    if (!renewalTarget) return;
+    setSubmittingRenewal(true);
+    try {
+      await apiFetch('/api/renewals', {
+        method: 'POST',
+        body: {
+          borrow_record_id: renewalTarget.id,
+          requested_days: Number(renewalDays) || 7,
+          reason: renewalReason.trim() || undefined,
+        },
+      });
+      toast.success(
+        `Renewal request (+${renewalDays} days) submitted for "${renewalTarget.book_title}". Awaiting librarian approval.`
+      );
+      setRenewalTarget(null);
+      setRenewalReason('');
+      setRenewalDays(7);
+      await load();
+    } catch (err) {
+      toast.error(err.message || 'Could not submit renewal request.');
+    } finally {
+      setSubmittingRenewal(false);
     }
   };
 
@@ -697,6 +730,16 @@ function StudentBorrowedBooks() {
                         Purchase: {rec.purchase_request_status}
                       </span>
                     )}
+                    {rec.renewal_request_status && (
+                      <span className="rounded-full bg-[#EAF2FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#3978D5]">
+                        Renewal: {rec.renewal_request_status}
+                      </span>
+                    )}
+                    {rec.renewal_count > 0 && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                        Renewed ×{rec.renewal_count}
+                      </span>
+                    )}
                   </div>
                   <h3 className="mt-1.5 text-base font-semibold text-[#10264A]">
                     {rec.book_title}
@@ -729,16 +772,28 @@ function StudentBorrowedBooks() {
                     : `Remaining: ${Math.max(0, rec.remaining_days)} day(s)`}
                 </span>
 
-                {rec.eligible_for_sale && !rec.has_pending_purchase_request && (
-                  <button
-                    type="button"
-                    onClick={() => setPurchaseTarget(rec)}
-                    className="btn-navy py-1.5 text-xs"
-                  >
-                    <ShoppingBag className="h-3.5 w-3.5" />
-                    Request Purchase ({formatCurrency(rec.sale_price)})
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {!rec.has_pending_renewal_request && (
+                    <button
+                      type="button"
+                      onClick={() => setRenewalTarget(rec)}
+                      className="btn-secondary py-1.5 text-xs"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Request Renewal
+                    </button>
+                  )}
+                  {rec.eligible_for_sale && !rec.has_pending_purchase_request && (
+                    <button
+                      type="button"
+                      onClick={() => setPurchaseTarget(rec)}
+                      className="btn-navy py-1.5 text-xs"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" />
+                      Request Purchase ({formatCurrency(rec.sale_price)})
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ))}
@@ -814,6 +869,408 @@ function StudentBorrowedBooks() {
           />
         </div>
       </ConfirmDialog>
+
+      <ConfirmDialog
+        open={Boolean(renewalTarget)}
+        onClose={() => {
+          setRenewalTarget(null);
+          setRenewalReason('');
+        }}
+        onConfirm={submitRenewalRequest}
+        loading={submittingRenewal}
+        title="Request Borrowing Extension (Renewal)"
+        confirmLabel="Submit Renewal Request"
+        message={
+          renewalTarget
+            ? `Request an extension for "${renewalTarget.book_title}" (Copy #${renewalTarget.accession_number}, currently due ${formatDate(renewalTarget.due_date)}). Renewals are reviewed by a librarian and respect waiting-list priority.`
+            : ''
+        }
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Extension Duration
+            </label>
+            <select
+              value={renewalDays}
+              onChange={(e) => setRenewalDays(Number(e.target.value))}
+              className="input-field"
+            >
+              <option value={7}>7 Days (Standard Extension)</option>
+              <option value={14}>14 Days</option>
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-600">
+              Reason (optional)
+            </label>
+            <textarea
+              rows={2}
+              value={renewalReason}
+              onChange={(e) => setRenewalReason(e.target.value)}
+              placeholder="e.g. Preparing for upcoming lab examination"
+              className="input-field"
+            />
+          </div>
+        </div>
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+function StudentWaitingList({ onActivity }) {
+  const toast = useToast();
+  const navigate = useNavigate();
+  const [entries, setEntries] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setEntries(await apiFetch('/api/waitlist/my'));
+    } catch (err) {
+      toast.error(err.message || 'Failed to load waiting list.');
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const claimOffer = async (entry) => {
+    setBusyId(entry.id);
+    try {
+      const res = await apiFetch(`/api/waitlist/${entry.id}/claim`, { method: 'POST' });
+      toast.success(
+        `Offer claimed! Copy #${res.accession_number} is now reserved for 24 hours (${res.reservation_code}).`
+      );
+      await load();
+      if (onActivity) onActivity();
+      navigate('/student/reservations');
+    } catch (err) {
+      toast.error(err.message || 'Could not claim waiting-list offer.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const leaveQueue = async (entry) => {
+    setBusyId(entry.id);
+    try {
+      await apiFetch(`/api/waitlist/${entry.id}/cancel`, { method: 'POST' });
+      toast.success(`Removed from waiting list for "${entry.book_title}".`);
+      await load();
+    } catch (err) {
+      toast.error(err.message || 'Could not leave waiting list.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (loading) return <LoadingState label="Loading your waiting list..." />;
+
+  const active = entries.filter((e) => e.status === 'WAITING' || e.status === 'OFFERED');
+  const history = entries.filter((e) => e.status !== 'WAITING' && e.status !== 'OFFERED');
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-lg font-bold text-[#10264A]">Smart Waiting List</h2>
+          <p className="text-sm text-slate-500">
+            Track your fair-order queue position for unavailable titles and claim priority copy
+            offers before they expire.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/student/explore')}
+          className="btn-primary self-start text-xs"
+        >
+          Browse Catalogue
+        </button>
+      </div>
+
+      {active.length === 0 ? (
+        <EmptyState
+          icon={ListOrdered}
+          title="You are not on any waiting lists"
+          description="When all copies of a book are issued or reserved, open its detail page and click Join Waiting List."
+          action={
+            <button
+              type="button"
+              onClick={() => navigate('/student/explore')}
+              className="btn-secondary"
+            >
+              Explore Books
+            </button>
+          }
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {active.map((entry) => (
+            <div
+              key={entry.id}
+              className={`card p-5 ${
+                entry.status === 'OFFERED' ? 'border-[#238653]/40 bg-[#238653]/[0.03]' : ''
+              }`}
+            >
+              <div className="flex gap-4">
+                <BookCover
+                  src={entry.book_cover_url}
+                  title={entry.book_title}
+                  className="h-24 w-16 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge status={entry.status} />
+                    {entry.queue_position && (
+                      <span className="rounded bg-[#EAF2FF] px-2 py-0.5 font-mono text-xs font-bold text-[#10264A]">
+                        Queue #{entry.queue_position}
+                      </span>
+                    )}
+                    {entry.offered_accession_number && (
+                      <span className="rounded bg-[#238653]/10 px-2 py-0.5 font-mono text-xs font-semibold text-[#238653]">
+                        Offered Copy #{entry.offered_accession_number}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="mt-1.5 text-base font-semibold text-[#10264A]">
+                    {entry.book_title}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {entry.book_author} · {entry.book_category}
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Joined: {formatDateTime(entry.created_at)}
+                  </p>
+                </div>
+              </div>
+
+              {entry.status === 'OFFERED' && entry.offer_expires_at && (
+                <div className="mt-4 rounded-xl border border-[#238653]/25 bg-white p-3 text-xs">
+                  <p className="font-semibold text-[#238653]">
+                    Priority Copy Available — Claim before timer expires!
+                  </p>
+                  <p className="mt-1 text-slate-600">
+                    Window remaining: <CountdownText targetIso={entry.offer_expires_at} />
+                  </p>
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+                {entry.status === 'OFFERED' && (
+                  <button
+                    type="button"
+                    disabled={busyId === entry.id}
+                    onClick={() => claimOffer(entry)}
+                    className="btn-primary py-1.5 text-xs"
+                  >
+                    {busyId === entry.id ? 'Claiming...' : 'Claim 24-Hour Reservation'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={busyId === entry.id}
+                  onClick={() => leaveQueue(entry)}
+                  className="btn-secondary py-1.5 text-xs text-[#D9534F] hover:bg-[#D9534F]/10"
+                >
+                  Leave Queue
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {history.length > 0 && (
+        <div className="card overflow-hidden">
+          <div className="border-b border-slate-100 px-5 py-3.5">
+            <h3 className="text-sm font-semibold text-[#10264A]">Waiting-List History</h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-100 text-sm">
+              <thead className="bg-[#F6F8FC] text-left text-xs font-semibold uppercase text-slate-500">
+                <tr>
+                  <th className="px-5 py-3">Book</th>
+                  <th className="px-5 py-3">Joined</th>
+                  <th className="px-5 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {history.map((e) => (
+                  <tr key={e.id}>
+                    <td className="px-5 py-3 font-medium text-[#10264A]">{e.book_title}</td>
+                    <td className="px-5 py-3 text-xs text-slate-500">{formatDateTime(e.created_at)}</td>
+                    <td className="px-5 py-3">
+                      <StatusBadge status={e.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StudentBookSuggestions() {
+  const toast = useToast();
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({ title: '', author: '', isbn: '', reason: '' });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setItems(await apiFetch('/api/suggestions/my'));
+    } catch (err) {
+      toast.error(err.message || 'Failed to load suggestions.');
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await apiFetch('/api/suggestions', {
+        method: 'POST',
+        body: {
+          title: form.title,
+          author: form.author,
+          isbn: form.isbn.trim() || undefined,
+          reason: form.reason,
+        },
+      });
+      toast.success('Book suggestion submitted to the library acquisition team!');
+      setForm({ title: '', author: '', isbn: '', reason: '' });
+      await load();
+    } catch (err) {
+      toast.error(err.message || 'Could not submit suggestion.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="lg:col-span-5">
+        <div className="card p-6">
+          <div className="flex items-center gap-2">
+            <Lightbulb className="h-5 w-5 text-[#3978D5]" />
+            <h2 className="text-base font-bold text-[#10264A]">Suggest a New Book</h2>
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Recommend textbooks, references, or titles you would like the college library to acquire.
+          </p>
+
+          <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Book Title *</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={form.title}
+                onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+                placeholder="e.g. Computer Organization and Design"
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">Author *</label>
+              <input
+                type="text"
+                required
+                minLength={2}
+                value={form.author}
+                onChange={(e) => setForm((p) => ({ ...p, author: e.target.value }))}
+                placeholder="e.g. David A. Patterson, John L. Hennessy"
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                ISBN (optional)
+              </label>
+              <input
+                type="text"
+                value={form.isbn}
+                onChange={(e) => setForm((p) => ({ ...p, isbn: e.target.value }))}
+                placeholder="e.g. 978-0128201091"
+                className="input-field font-mono"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Reason for Suggestion *
+              </label>
+              <textarea
+                rows={3}
+                required
+                minLength={5}
+                value={form.reason}
+                onChange={(e) => setForm((p) => ({ ...p, reason: e.target.value }))}
+                placeholder="How will this book help students or coursework?"
+                className="input-field"
+              />
+            </div>
+            <button type="submit" disabled={saving} className="btn-primary w-full">
+              {saving ? 'Submitting...' : 'Submit Book Suggestion'}
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <div className="lg:col-span-7">
+        <div className="card overflow-hidden">
+          <div className="border-b border-slate-100 px-5 py-4">
+            <h3 className="text-sm font-bold text-[#10264A]">My Submitted Suggestions ({items.length})</h3>
+          </div>
+          {loading ? (
+            <LoadingState label="Loading your suggestions..." />
+          ) : items.length === 0 ? (
+            <EmptyState
+              icon={Lightbulb}
+              title="No suggestions yet"
+              description="Submit your first recommendation using the form on the left."
+            />
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {items.map((s) => (
+                <div key={s.id} className="p-4 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm font-semibold text-[#10264A]">{s.title}</h4>
+                    <StatusBadge status={s.status} />
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    by {s.author} {s.isbn ? `· ISBN ${s.isbn}` : ''}
+                  </p>
+                  <p className="text-xs text-slate-500">{s.reason}</p>
+                  {s.librarian_note && (
+                    <p className="rounded-lg bg-[#EAF2FF]/60 px-3 py-2 text-xs text-[#10264A]">
+                      <strong>Librarian Note:</strong> {s.librarian_note}
+                    </p>
+                  )}
+                  <p className="text-[11px] text-slate-400">Submitted {formatDateTime(s.created_at)}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -1154,6 +1611,8 @@ export function StudentPortal() {
     { to: '/student/explore', label: 'Explore Books', icon: BookOpen },
     { to: '/student/reservations', label: 'My Reservations', icon: Clock },
     { to: '/student/borrowed', label: 'My Borrowed Books', icon: BookMarked },
+    { to: '/student/waitlist', label: 'Waiting List', icon: ListOrdered },
+    { to: '/student/suggestions', label: 'Book Suggestions', icon: Lightbulb },
     { to: '/student/notifications', label: 'Notifications', icon: Bell, badge: unreadCount },
     { to: '/student/transactions', label: 'Transaction History', icon: History },
     { to: '/student/profile', label: 'My Profile', icon: UserIcon },
@@ -1168,6 +1627,8 @@ export function StudentPortal() {
         <Route path="books/:bookId" element={<BookDetailContent onReserved={refreshUnread} />} />
         <Route path="reservations" element={<StudentReservations />} />
         <Route path="borrowed" element={<StudentBorrowedBooks />} />
+        <Route path="waitlist" element={<StudentWaitingList onActivity={refreshUnread} />} />
+        <Route path="suggestions" element={<StudentBookSuggestions />} />
         <Route
           path="notifications"
           element={<StudentNotifications onReadChange={refreshUnread} />}

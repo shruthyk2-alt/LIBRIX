@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Hash,
+  ListOrdered,
   MapPin,
   ShoppingBag,
   Tag,
@@ -33,6 +34,7 @@ export function BookDetailContent({ onReserved }) {
   const [confirmCopy, setConfirmCopy] = useState(null);
   const [reserving, setReserving] = useState(false);
   const [confirmedReservation, setConfirmedReservation] = useState(null);
+  const [joiningWaitlist, setJoiningWaitlist] = useState(false);
 
   const loadBook = useCallback(async () => {
     setLoading(true);
@@ -79,6 +81,34 @@ export function BookDetailContent({ onReserved }) {
       toast.error(err.message || 'Could not complete reservation.');
     } finally {
       setReserving(false);
+    }
+  };
+
+  const handleJoinWaitlist = async () => {
+    if (!user) {
+      toast.info('Please sign in with your Student ID to join the waiting list.');
+      navigate('/');
+      return;
+    }
+    if (user.role !== 'STUDENT') {
+      toast.info('Waiting list entries are created by student accounts.');
+      return;
+    }
+    setJoiningWaitlist(true);
+    try {
+      const entry = await apiFetch('/api/waitlist', {
+        method: 'POST',
+        body: { book_id: book.id },
+      });
+      toast.success(
+        `Joined waiting list for "${book.title}"! Your queue position is #${entry.queue_position}.`
+      );
+      await loadBook();
+      if (onReserved) onReserved(entry);
+    } catch (err) {
+      toast.error(err.message || 'Could not join waiting list.');
+    } finally {
+      setJoiningWaitlist(false);
     }
   };
 
@@ -156,6 +186,34 @@ export function BookDetailContent({ onReserved }) {
         </div>
       </div>
 
+      {/* Smart Waiting List Banner when no copies are currently available */}
+      {book.available_copies === 0 && (
+        <div className="flex flex-col justify-between gap-4 rounded-2xl border border-[#D99A32]/35 bg-[#D99A32]/10 p-5 sm:flex-row sm:items-center">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <ListOrdered className="h-4 w-4 text-[#9E6A12]" />
+              <h3 className="text-sm font-bold text-[#10264A]">
+                All Physical Copies Currently Unavailable
+              </h3>
+            </div>
+            <p className="text-xs text-slate-700">
+              Join the fair-order Smart Waiting List ({book.waiting_list_count || 0} student
+              {book.waiting_list_count === 1 ? '' : 's'} currently in queue). You will receive an
+              instant notification and priority reservation window as soon as a copy returns.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={joiningWaitlist}
+            onClick={handleJoinWaitlist}
+            className="btn-navy shrink-0 py-2 text-xs"
+          >
+            <ListOrdered className="h-4 w-4" />
+            {joiningWaitlist ? 'Joining Queue...' : 'Join Waiting List'}
+          </button>
+        </div>
+      )}
+
       {/* Physical Copies Table */}
       <div className="card overflow-hidden">
         <div className="flex flex-col justify-between gap-2 border-b border-slate-100 px-6 py-4 sm:flex-row sm:items-center">
@@ -192,10 +250,25 @@ export function BookDetailContent({ onReserved }) {
                     </span>
                   )}
                 </div>
-                <p className="flex items-center gap-2 text-xs text-slate-500">
-                  <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                  Shelf: {copy.shelf_location} · Condition: {copy.condition}
-                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-[#F6F8FC] px-2 py-0.5 font-medium text-[#10264A] ring-1 ring-slate-200">
+                    <MapPin className="h-3 w-3 text-[#3978D5]" />
+                    {copy.building || 'Main Library'}
+                  </span>
+                  <span className="rounded-md bg-[#F6F8FC] px-2 py-0.5 text-slate-600 ring-1 ring-slate-200">
+                    Floor {copy.floor || '1'}
+                  </span>
+                  <span className="rounded-md bg-[#F6F8FC] px-2 py-0.5 text-slate-600 ring-1 ring-slate-200">
+                    Block {copy.block || 'A'}
+                  </span>
+                  <span className="rounded-md bg-[#F6F8FC] px-2 py-0.5 text-slate-600 ring-1 ring-slate-200">
+                    Rack {copy.rack || '01'}
+                  </span>
+                  <span className="rounded-md bg-[#F6F8FC] px-2 py-0.5 text-slate-600 ring-1 ring-slate-200">
+                    Shelf {copy.shelf || '01'}
+                  </span>
+                  <StatusBadge status={copy.condition} />
+                </div>
               </div>
 
               <div>
