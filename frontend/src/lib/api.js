@@ -1,4 +1,10 @@
+import { mockApiFetch, mockDownloadFile } from './mockApi';
+
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+export const USE_MOCK_API =
+  import.meta.env.VITE_USE_MOCK === 'true' ||
+  (API_BASE === '' && import.meta.env.VITE_USE_MOCK !== 'false');
 
 export function getStoredToken() {
   return localStorage.getItem('librix_token') || sessionStorage.getItem('librix_token');
@@ -26,6 +32,19 @@ export class ApiError extends Error {
 
 export async function apiFetch(path, options = {}) {
   const token = getStoredToken();
+
+  if (USE_MOCK_API) {
+    try {
+      return await mockApiFetch(path, options, token);
+    } catch (err) {
+      throw new ApiError(
+        err?.message || 'Request failed. Please try again.',
+        err?.status || 400,
+        err?.data || null
+      );
+    }
+  }
+
   const headers = {
     ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
     ...(options.headers || {}),
@@ -74,6 +93,11 @@ export async function apiFetch(path, options = {}) {
 
 export async function downloadFile(path, filename) {
   const token = getStoredToken();
+
+  if (USE_MOCK_API) {
+    return mockDownloadFile(path, filename, token);
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });

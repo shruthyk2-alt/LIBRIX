@@ -9,11 +9,15 @@ import {
   IdCard,
   Loader2,
   Lock,
+  LogIn,
+  RotateCcw,
   Shield,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import { USE_MOCK_API } from '../lib/api';
+import { resetMockDatabase } from '../lib/mockApi';
 import { getRoleHomePath } from '../lib/format';
 import { LibrixLogo } from '../components/LibrixLogo';
 import { Modal } from '../components/UI';
@@ -78,7 +82,9 @@ export function LoginPage() {
   const [forgotOpen, setForgotOpen] = useState(false);
 
   const showDemoAccess =
-    import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEMO_ACCOUNTS === 'true';
+    USE_MOCK_API ||
+    import.meta.env.DEV ||
+    import.meta.env.VITE_ENABLE_DEMO_ACCOUNTS === 'true';
 
   if (user) {
     return <Navigate to={getRoleHomePath(user.role)} replace />;
@@ -119,6 +125,27 @@ export function LoginPage() {
     setIdentifier(acc.id);
     setPassword(acc.password);
     setError('');
+  };
+
+  const handleOneClickLogin = async (acc) => {
+    setError('');
+    setIdentifier(acc.id);
+    setPassword(acc.password);
+    setSubmitting(true);
+    try {
+      const loggedIn = await login(acc.id, acc.password, rememberMe);
+      toast.success(`Signed in as ${loggedIn.full_name} (${loggedIn.role}).`);
+      navigate(getRoleHomePath(loggedIn.role), { replace: true });
+    } catch (err) {
+      setError(err.message || 'Demo sign-in failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResetDemo = () => {
+    resetMockDatabase();
+    toast.success('Demo library database reset to initial seed state.');
   };
 
   const handleCopy = async (text, key) => {
@@ -269,19 +296,37 @@ export function LoginPage() {
         <div className="space-y-5 lg:col-span-6">
           {showDemoAccess ? (
             <div className="card p-6 sm:p-7">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-4">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-4">
                 <div>
-                  <span className="inline-flex items-center rounded-md bg-[#EAF2FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#3978D5]">
-                    Development Demo Access
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center rounded-md bg-[#EAF2FF] px-2.5 py-0.5 text-[11px] font-semibold text-[#3978D5]">
+                      {USE_MOCK_API ? 'Interactive Demo Mode' : 'Development Demo Access'}
+                    </span>
+                    {USE_MOCK_API && (
+                      <span className="inline-flex items-center rounded-md bg-[#238653]/10 px-2 py-0.5 text-[11px] font-semibold text-[#238653]">
+                        100% Standalone
+                      </span>
+                    )}
+                  </div>
                   <h2 className="mt-1.5 text-base font-bold text-[#10264A]">
                     Pre-Seeded Demo Accounts
                   </h2>
                   <p className="text-xs text-slate-500">
-                    All accounts are stored in the live database with hashed passwords. Click{' '}
-                    <strong>Quick Fill</strong> or copy credentials below.
+                    Click <strong>Sign In</strong> for instant one-click access, or{' '}
+                    <strong>Fill</strong> / copy any credentials below.
                   </p>
                 </div>
+                {USE_MOCK_API && (
+                  <button
+                    type="button"
+                    onClick={handleResetDemo}
+                    className="btn-secondary py-1 px-2.5 text-[11px]"
+                    title="Reset in-browser demo data back to initial seed"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Reset Data
+                  </button>
+                )}
               </div>
 
               <div className="mt-4 space-y-2.5">
@@ -327,9 +372,18 @@ export function LoginPage() {
                         <button
                           type="button"
                           onClick={() => handleQuickFill(acc)}
+                          className="btn-secondary py-1.5 px-2.5 text-xs"
+                        >
+                          Fill
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleOneClickLogin(acc)}
                           className="btn-navy py-1.5 px-3 text-xs"
                         >
-                          Quick Fill
+                          <LogIn className="h-3.5 w-3.5" />
+                          Sign In
                         </button>
                       </div>
                     </div>
