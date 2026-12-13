@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: librix-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt && alembic upgrade head
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: librix-db
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://your-librix-frontend.vercel.app
+      - key: SCHEDULER_ENABLED
+        value: "true"
+
+databases:
+  - name: librix-db
+    databaseName: librix
+    user: librix_user
+    plan: free

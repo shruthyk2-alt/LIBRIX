@@ -1,0 +1,26 @@
+# Python
+*.pyc
+*.pyo
+__pycache__/
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+*.db
+*.db-shm
+*.db-wal
+backend/.env
+backend/.pytest_cache/
+backend/backups/*.json
+backend/backups/*.sql
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

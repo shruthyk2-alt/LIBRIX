@@ -1,0 +1,45 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #F6F8FC;
+    color: #202B3C;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#3978D5] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#2B64BA] focus:outline-none focus:ring-2 focus:ring-[#3978D5] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-navy {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#10264A] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#16325E] focus:outline-none focus:ring-2 focus:ring-[#10264A] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-[#202B3C] shadow-sm transition-colors hover:bg-[#EAF2FF]/60 hover:border-[#3978D5]/40 focus:outline-none focus:ring-2 focus:ring-[#3978D5] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#D9534F] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#C2413D] focus:outline-none focus:ring-2 focus:ring-[#D9534F] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-success {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-[#238653] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#1C6D43] focus:outline-none focus:ring-2 focus:ring-[#238653] focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .input-field {
+    @apply w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-[#202B3C] placeholder:text-slate-400 transition-colors focus:border-[#3978D5] focus:outline-none focus:ring-2 focus:ring-[#EAF2FF] disabled:bg-slate-100;
+  }
+
+  .card {
+    @apply rounded-xl border border-slate-200/80 bg-white shadow-soft;
+  }
+}
